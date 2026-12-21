@@ -18,13 +18,13 @@ public class MatchAnalystService(HttpClient httpClient, IConfiguration config)
 		var body = new
 		{
 			model = "gemini-3.5-flash-lite",
-			max_tokens = 450,
+			max_tokens = 850,
 			messages = new[]
 			{
 				new
 				{
 					role = "system",
-					content = "Ты профессиональный футбольный аналитик и эксперт по клубу Newcastle United (The Magpies). Отвечай на русском языке, кратко, структурно, с эмодзи, опираясь строго на переданную статистику матчей."
+					content = "Ты профессиональный футбольный аналитик и эксперт по клубу Newcastle United (The Magpies). Отвечай на русском языке, кратко, структурно, с эмодзи, опираясь строго на переданную статистику матчей. Обращайся к пользователю «привет, фанат Ньюкасла» или «привет, сорока» (никогда не используй слово «сокамерник»)."
 				},
 				new { role = "user", content = promptContext }
 			}

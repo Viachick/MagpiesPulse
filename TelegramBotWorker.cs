@@ -48,7 +48,7 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 					await db.SaveChangesAsync(ct);
 				}
 				await bot.SendMessage(chatId,
-					"⚫⚪ **Howay the Lads!** Вы подписаны на пульс **Newcastle United**.\n\nДоступные команды:\n/next — ближайший матч и ИИ-превью\n/last — результат последней игры и разбор\n/table — позиция в таблице АПЛ\nИли задайте любой вопрос о форме команды!",
+					"⚫⚪ **Howay the Lads!** Вы подписаны на пульс **Newcastle United**.\n\nДоступные команды:\n/next — ближайший матч и ИИ-превью\n/last — результат последней игры и разбор\n/table — топ-6 и позиция в таблице АПЛ\n/fulltable — полная таблица АПЛ (20 команд)\nИли задайте любой вопрос о форме команды!",
 					parseMode: ParseMode.Markdown, cancellationToken: ct);
 				break;
 
@@ -94,20 +94,24 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 				break;
 
 			case "/table":
-				var table = await api.GetPremierLeagueTableSummaryAsync(ct);
+				var table = await api.GetPremierLeagueTableSummaryAsync(fullTable: false, ct);
 				await bot.SendMessage(chatId, table, parseMode: ParseMode.Markdown, cancellationToken: ct);
+				break;
+
+			case "/fulltable":
+				var fullTable = await api.GetPremierLeagueTableSummaryAsync(fullTable: true, ct);
+				await bot.SendMessage(chatId, fullTable, parseMode: ParseMode.Markdown, cancellationToken: ct);
 				break;
 
 			default:
 				var recentForm = await MatchSyncWorker.GetLast5FormAsync(db, ct);
-				var currentTable = await api.GetPremierLeagueTableSummaryAsync(ct);
+				var currentTable = await api.GetPremierLeagueTableSummaryAsync(fullTable: true, ct);
 
 				var answer = await analyst.GenerateMatchInsightAsync(
 					$"Вопрос болельщика Newcastle United: «{text}».\n\nАктуальная таблица АПЛ:\n{currentTable}\n\nПоследние 5 матчей клуба: {recentForm}.\n\nОтветь точно и по делу, опираясь на эти данные.", ct);
 
-				await bot.SendMessage(chatId, answer, parseMode: ParseMode.Markdown, cancellationToken: ct);
+				await bot.SendMessage(chatId, answer, cancellationToken: ct);
 				break;
-
 		}
 	}
 }

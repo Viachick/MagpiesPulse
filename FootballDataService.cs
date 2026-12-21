@@ -1,5 +1,4 @@
-﻿using System.Net.Http.Json;
-using System.Text;
+﻿using System.Text;
 using System.Text.Json;
 
 namespace MagpiesPulse;
@@ -50,8 +49,8 @@ public class FootballDataService(HttpClient httpClient, IConfiguration config)
 		return result;
 	}
 
-	// 2. Получаем актуальную таблицу АПЛ (топ-5 + позиция Newcastle United)
-	public async Task<string> GetPremierLeagueTableSummaryAsync(CancellationToken ct = default)
+	// 2. Получаем таблицу АПЛ (по умолчанию топ-6 + Newcastle, при fullTable = true — все 20 команд)
+	public async Task<string> GetPremierLeagueTableSummaryAsync(bool fullTable = false, CancellationToken ct = default)
 	{
 		using var req = CreateRequest("competitions/PL/standings");
 		using var res = await httpClient.SendAsync(req, ct);
@@ -64,7 +63,11 @@ public class FootballDataService(HttpClient httpClient, IConfiguration config)
 			.EnumerateArray()
 			.ToList();
 
-		var sb = new StringBuilder("🏆 **Таблица АПЛ (Premier League):**\n\n");
+		var title = fullTable
+			? "🏆 **Полная таблица АПЛ (20 команд):**\n\n"
+			: "🏆 **Таблица АПЛ (Топ-6 + Newcastle United):**\n\n";
+
+		var sb = new StringBuilder(title);
 		foreach (var row in table)
 		{
 			int pos = row.GetProperty("position").GetInt32();
@@ -72,14 +75,18 @@ public class FootballDataService(HttpClient httpClient, IConfiguration config)
 			string name = row.GetProperty("team").GetProperty("shortName").GetString() ?? "";
 			int played = row.GetProperty("playedGames").GetInt32();
 			int points = row.GetProperty("points").GetInt32();
+			int goalDiff = row.GetProperty("goalDifference").GetInt32();
 
-			// Показываем топ-6 и выделяем строку с Newcastle United
-			if (pos <= 6 || teamId == NewcastleTeamId)
+			if (fullTable || pos <= 6 || teamId == NewcastleTeamId)
 			{
 				string marker = teamId == NewcastleTeamId ? "⚫⚪ " : "";
-				sb.AppendLine($"{marker}{pos}. **{name}** — {points} очков ({played} игр)");
+				string diffSign = goalDiff > 0 ? $"+{goalDiff}" : goalDiff.ToString();
+				sb.AppendLine($"{marker}{pos}. **{name}** — {points} очк. ({played} игр, РМ {diffSign})");
 			}
 		}
+
+		if (!fullTable)
+			sb.AppendLine("\n📋 _Нажмите /fulltable, чтобы увидеть все 20 команд._");
 
 		return sb.ToString();
 	}
