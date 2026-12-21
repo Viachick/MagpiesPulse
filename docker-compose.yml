@@ -1,0 +1,16 @@
+services:
+  postgres:
+    image: postgres:17
+    container_name: magpies-postgres
+    restart: always
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: MagpiesPassword123
+      POSTGRES_DB: magpiespulse
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+volumes:
+  postgres_data:
