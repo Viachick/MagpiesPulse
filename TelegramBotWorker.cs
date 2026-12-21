@@ -48,7 +48,24 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 					await db.SaveChangesAsync(ct);
 				}
 				await bot.SendMessage(chatId,
-					"⚫⚪ **Howay the Lads!** Вы подписаны на пульс **Newcastle United**.\n\nДоступные команды:\n/next — ближайший матч и ИИ-превью\n/last — результат последней игры и разбор\n/table — топ-6 и позиция в таблице АПЛ\n/fulltable — полная таблица АПЛ (20 команд)\nИли задайте любой вопрос о форме команды!",
+					"⚫⚪ **Howay the Lads!** Вы подписаны на пульс **Newcastle United**.\n\nДоступные команды:\n/live — текущий матч и live-счет\n/next — ближайший матч и ИИ-превью\n/last — результат последней игры и разбор\n/table — топ-6 и позиция в таблице АПЛ\n/fulltable — полная таблица АПЛ (20 команд)\nИли задайте любой вопрос о форме команды!",
+					parseMode: ParseMode.Markdown, cancellationToken: ct);
+				break;
+
+			case "/live":
+				var liveMatch = await db.Matches
+					.Where(m => m.Status == "IN_PLAY" || m.Status == "PAUSED")
+					.FirstOrDefaultAsync(ct);
+
+				if (liveMatch is null)
+				{
+					await bot.SendMessage(chatId, "⏸ Прямо сейчас Newcastle United не играет. Нажмите /next, чтобы узнать дату следующего матча.", cancellationToken: ct);
+					break;
+				}
+
+				string stateLabel = liveMatch.Status == "PAUSED" ? "Перерыв" : "Идет матч (LIVE)";
+				await bot.SendMessage(chatId,
+					$"🔴 **{stateLabel}**\n🏆 {liveMatch.Competition}\n⚽ **{liveMatch.HomeTeam} {liveMatch.HomeScore ?? 0} : {liveMatch.AwayScore ?? 0} {liveMatch.AwayTeam}**\n\n_Бот автоматически отслеживает голы каждую минуту и пришлет уведомление!_",
 					parseMode: ParseMode.Markdown, cancellationToken: ct);
 				break;
 

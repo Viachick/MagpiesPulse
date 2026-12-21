@@ -11,17 +11,17 @@ public class MatchSyncWorker(
 {
 	protected override async Task ExecuteAsync(CancellationToken stoppingToken)
 	{
-		// Сразу выполняем первичную синхронизацию при запуске приложения
-		await SyncAndNotifyAsync(stoppingToken);
+		// Первичная синхронизация при запуске
+		var nextDelay = await SyncAndNotifyAsync(stoppingToken);
 
-		using var timer = new PeriodicTimer(TimeSpan.FromMinutes(15));
-		while (await timer.WaitForNextTickAsync(stoppingToken))
+		while (!stoppingToken.IsCancellationRequested)
 		{
-			await SyncAndNotifyAsync(stoppingToken);
+			await Task.Delay(nextDelay, stoppingToken);
+			nextDelay = await SyncAndNotifyAsync(stoppingToken);
 		}
 	}
 
-	public async Task SyncAndNotifyAsync(CancellationToken ct)
+	public async Task<TimeSpan> SyncAndNotifyAsync(CancellationToken ct)
 	{
 		try
 		{
@@ -31,6 +31,9 @@ public class MatchSyncWorker(
 			var analyst = scope.ServiceProvider.GetRequiredService<MatchAnalystService>();
 
 			var freshMatches = await api.FetchNewcastleMatchesAsync(ct);
+			var subscribers = await db.Subscribers.Select(s => s.ChatId).ToListAsync(ct);
+			var botToken = config["TelegramBotToken"];
+			var bot = !string.IsNullOrWhiteSpace(botToken) ? new TelegramBotClient(botToken) : null;
 
 			foreach (var item in freshMatches)
 			{
@@ -41,6 +44,29 @@ public class MatchSyncWorker(
 				}
 				else
 				{
+					// Проверяем, изменился ли счет во время текущего матча (ГОЛ!)
+					bool isLiveNow = item.Status is "IN_PLAY" or "PAUSED";
+					int oldHome = existing.HomeScore ?? 0;
+					int oldAway = existing.AwayScore ?? 0;
+					int newHome = item.HomeScore ?? 0;
+					int newAway = item.AwayScore ?? 0;
+
+					if (isLiveNow && item.HomeScore.HasValue && item.AwayScore.HasValue && (newHome != oldHome || newAway != oldAway))
+					{
+						if (bot is not null && subscribers.Count > 0)
+						{
+							string scorerTeam = newHome > oldHome ? item.HomeTeam : item.AwayTeam;
+							var liveReaction = await analyst.GenerateMatchInsightAsync(
+								$"LIVE-событие в матче ({item.Competition}): {item.HomeTeam} {newHome}:{newAway} {item.AwayTeam}. Только что забила команда {scorerTeam}! Напиши эмоциональную live-реакцию для болельщиков Ньюкасла в 2 коротких предложениях.", ct);
+
+							var goalMsg = $"🚨 **ГОООЛ! Изменение счета ({item.Competition})**\n" +
+										  $"⚽ **{item.HomeTeam} {newHome} : {newAway} {item.AwayTeam}**\n\n" +
+										  $"🎙 {liveReaction}";
+
+							await BroadcastAsync(bot, subscribers, goalMsg, ct);
+						}
+					}
+
 					existing.Status = item.Status;
 					existing.UtcDate = item.UtcDate;
 					existing.HomeScore = item.HomeScore;
@@ -49,53 +75,59 @@ public class MatchSyncWorker(
 			}
 			await db.SaveChangesAsync(ct);
 
-			// Проверяем события для рассылки подписчикам
-			var subscribers = await db.Subscribers.Select(s => s.ChatId).ToListAsync(ct);
-			var botToken = config["TelegramBotToken"];
-			if (subscribers.Count == 0 || string.IsNullOrWhiteSpace(botToken)) return;
-
-			var bot = new TelegramBotClient(botToken);
-			var now = DateTime.UtcNow;
-
-			// 1. Превью за 2 часа до стартового свистка
-			var upcoming = await db.Matches
-				.Where(m => !m.PreMatchNotified && (m.Status == "SCHEDULED" || m.Status == "TIMED")
-							&& m.UtcDate > now && m.UtcDate <= now.AddHours(2))
-				.FirstOrDefaultAsync(ct);
-
-			if (upcoming is not null)
+			if (bot is not null && subscribers.Count > 0)
 			{
-				var last5 = await GetLast5FormAsync(db, ct);
-				var insight = await analyst.GenerateMatchInsightAsync(
-					$"Скоро матч ({upcoming.Competition}): {upcoming.HomeTeam} — {upcoming.AwayTeam} ({upcoming.UtcDate:dd.MM HH:mm} UTC). Форма Ньюкасла: {last5}. Дай краткое превью и прогноз в 4-5 предложениях.", ct);
+				var now = DateTime.UtcNow;
 
-				var msg = $"⚫⚪ **Скоро матч Newcastle United!**\n🏆 {upcoming.Competition}\n⚽ **{upcoming.HomeTeam} — {upcoming.AwayTeam}**\n🕒 Начало: {upcoming.UtcDate:dd.MM.yyyy HH:mm} UTC\n\n🧠 **ИИ-превью:**\n{insight}";
-				await BroadcastAsync(bot, subscribers, msg, ct);
+				// 1. Превью за 2 часа до стартового свистка
+				var upcoming = await db.Matches
+					.Where(m => !m.PreMatchNotified && (m.Status == "SCHEDULED" || m.Status == "TIMED")
+								&& m.UtcDate > now && m.UtcDate <= now.AddHours(2))
+					.FirstOrDefaultAsync(ct);
 
-				upcoming.PreMatchNotified = true;
-				await db.SaveChangesAsync(ct);
+				if (upcoming is not null)
+				{
+					var last5 = await GetLast5FormAsync(db, ct);
+					var insight = await analyst.GenerateMatchInsightAsync(
+						$"Скоро матч ({upcoming.Competition}): {upcoming.HomeTeam} — {upcoming.AwayTeam} ({upcoming.UtcDate:dd.MM HH:mm} UTC). Форма Ньюкасла: {last5}. Дай краткое превью и прогноз в 4-5 предложениях.", ct);
+
+					var msg = $"⚫⚪ **Скоро матч Newcastle United!**\n🏆 {upcoming.Competition}\n⚽ **{upcoming.HomeTeam} — {upcoming.AwayTeam}**\n🕒 Начало: {upcoming.UtcDate:dd.MM.yyyy HH:mm} UTC\n\n🧠 **ИИ-превью:**\n{insight}";
+					await BroadcastAsync(bot, subscribers, msg, ct);
+
+					upcoming.PreMatchNotified = true;
+					await db.SaveChangesAsync(ct);
+				}
+
+				// 2. Итоги после финального свистка
+				var finished = await db.Matches
+					.Where(m => !m.PostMatchNotified && m.Status == "FINISHED" && m.UtcDate >= now.AddHours(-24))
+					.FirstOrDefaultAsync(ct);
+
+				if (finished is not null)
+				{
+					var insight = await analyst.GenerateMatchInsightAsync(
+						$"Завершился матч ({finished.Competition}): {finished.HomeTeam} {finished.HomeScore}:{finished.AwayScore} {finished.AwayTeam}. Дай эмоциональный и точный разбор результата для болельщиков Ньюкасла в 4 предложениях.", ct);
+
+					var msg = $"🏁 **Матч завершен!**\n🏆 {finished.Competition}\n⚽ **{finished.HomeTeam} {finished.HomeScore} : {finished.AwayScore} {finished.AwayTeam}**\n\n🧠 **ИИ-разбор:**\n{insight}";
+					await BroadcastAsync(bot, subscribers, msg, ct);
+
+					finished.PostMatchNotified = true;
+					await db.SaveChangesAsync(ct);
+				}
 			}
 
-			// 2. Итоги после финального свистка (за последние 24 часа)
-			var finished = await db.Matches
-				.Where(m => !m.PostMatchNotified && m.Status == "FINISHED" && m.UtcDate >= now.AddHours(-24))
-				.FirstOrDefaultAsync(ct);
+			// Если матч идет прямо сейчас или начнется в ближайшие 5 минут — проверяем каждую 1 минуту!
+			bool hasActiveOrStartingMatch = await db.Matches.AnyAsync(
+				m => m.Status == "IN_PLAY" || m.Status == "PAUSED"
+					 || ((m.Status == "SCHEDULED" || m.Status == "TIMED") && m.UtcDate <= DateTime.UtcNow.AddMinutes(5) && m.UtcDate >= DateTime.UtcNow.AddHours(-3)),
+				ct);
 
-			if (finished is not null)
-			{
-				var insight = await analyst.GenerateMatchInsightAsync(
-					$"Завершился матч ({finished.Competition}): {finished.HomeTeam} {finished.HomeScore}:{finished.AwayScore} {finished.AwayTeam}. Дай эмоциональный и точный разбор результата для болельщиков Ньюкасла в 4 предложениях.", ct);
-
-				var msg = $"🏁 **Матч завершен!**\n🏆 {finished.Competition}\n⚽ **{finished.HomeTeam} {finished.HomeScore} : {finished.AwayScore} {finished.AwayTeam}**\n\n🧠 **ИИ-разбор:**\n{insight}";
-				await BroadcastAsync(bot, subscribers, msg, ct);
-
-				finished.PostMatchNotified = true;
-				await db.SaveChangesAsync(ct);
-			}
+			return hasActiveOrStartingMatch ? TimeSpan.FromMinutes(1) : TimeSpan.FromMinutes(15);
 		}
 		catch (Exception ex)
 		{
 			logger.LogError(ex, "Ошибка при синхронизации матчей Newcastle United.");
+			return TimeSpan.FromMinutes(5);
 		}
 	}
 
@@ -104,7 +136,7 @@ public class MatchSyncWorker(
 		foreach (var chatId in chatIds)
 		{
 			try { await bot.SendMessage(chatId, text, parseMode: ParseMode.Markdown, cancellationToken: ct); }
-			catch { /* Игнорируем пользователей, заблокировавших бота */ }
+			catch { }
 		}
 	}
 
