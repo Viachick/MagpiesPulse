@@ -33,4 +33,6 @@ app.MapGet("/", () => "MagpiesPulse API (Newcastle United Tracker & AI Analyst) 
 app.MapGet("/api/matches", async (AppDbContext db) =>
 	await db.Matches.OrderByDescending(m => m.UtcDate).Take(10).ToListAsync());
 
-app.Run();
+var port = Environment.GetEnvironmentVariable("PORT") ?? "8080";
+app.Run($"http://0.0.0:{port}");
+
