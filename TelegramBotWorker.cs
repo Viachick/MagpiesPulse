@@ -100,10 +100,14 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 
 			default:
 				var recentForm = await MatchSyncWorker.GetLast5FormAsync(db, ct);
+				var currentTable = await api.GetPremierLeagueTableSummaryAsync(ct);
+
 				var answer = await analyst.GenerateMatchInsightAsync(
-					$"Вопрос болельщика Newcastle United: «{text}». Актуальные последние 5 матчей клуба: {recentForm}. Ответь по делу.", ct);
-				await bot.SendMessage(chatId, answer, cancellationToken: ct);
+					$"Вопрос болельщика Newcastle United: «{text}».\n\nАктуальная таблица АПЛ:\n{currentTable}\n\nПоследние 5 матчей клуба: {recentForm}.\n\nОтветь точно и по делу, опираясь на эти данные.", ct);
+
+				await bot.SendMessage(chatId, answer, parseMode: ParseMode.Markdown, cancellationToken: ct);
 				break;
+
 		}
 	}
 }
