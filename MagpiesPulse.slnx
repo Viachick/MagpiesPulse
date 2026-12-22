@@ -1,3 +1,4 @@
 <Solution>
+  <Project Path="../MagpiesPulse.Tests/MagpiesPulse.Tests.csproj" Id="05425214-5eeb-44fe-bfb1-fe8704b9df96" />
   <Project Path="MagpiesPulse.csproj" />
 </Solution>
