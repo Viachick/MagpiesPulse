@@ -16,6 +16,7 @@ An automated football analytics backend and Telegram bot built with **ASP.NET Co
 - **External APIs:** football-data.org v4, Google Gemini API (OpenAI-compatible endpoint)
 - **Messaging & DevOps:** Telegram.Bot SDK, Docker, Docker Compose, .NET User Secrets
 - **Testing:** xUnit, EF Core In-Memory Database
+- **Performance & Resilience:** IMemoryCache, Microsoft.Extensions.Http.Resilience (Polly)
 
 ## Quick Start
 

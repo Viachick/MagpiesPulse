@@ -1,9 +1,14 @@
 ﻿using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace MagpiesPulse;
 
-public class FootballDataService(HttpClient httpClient, IConfiguration config)
+public class FootballDataService(
+	HttpClient httpClient,
+	IConfiguration config,
+	IMemoryCache cache,
+	ILogger<FootballDataService> logger)
 {
 	private const int NewcastleTeamId = 67;
 
@@ -49,9 +54,17 @@ public class FootballDataService(HttpClient httpClient, IConfiguration config)
 		return result;
 	}
 
-	// 2. Получаем таблицу АПЛ (по умолчанию топ-6 + Newcastle, при fullTable = true — все 20 команд)
+	// 2. Получаем таблицу АПЛ с кэшированием на 5 минут (защита от rate-limit внешнего API)
 	public async Task<string> GetPremierLeagueTableSummaryAsync(bool fullTable = false, CancellationToken ct = default)
 	{
+		string cacheKey = fullTable ? "pl_table_full" : "pl_table_compact";
+
+		if (cache.TryGetValue(cacheKey, out string? cachedSummary) && cachedSummary is not null)
+		{
+			logger.LogInformation("Таблица АПЛ ({CacheKey}) отдана из IMemoryCache.", cacheKey);
+			return cachedSummary;
+		}
+
 		using var req = CreateRequest("competitions/PL/standings");
 		using var res = await httpClient.SendAsync(req, ct);
 		if (!res.IsSuccessStatusCode) return "Не удалось загрузить таблицу АПЛ.";
@@ -88,6 +101,12 @@ public class FootballDataService(HttpClient httpClient, IConfiguration config)
 		if (!fullTable)
 			sb.AppendLine("\n📋 _Нажмите /fulltable, чтобы увидеть все 20 команд._");
 
-		return sb.ToString();
+		var summary = sb.ToString();
+
+		// Сохраняем в кэш на 5 минут
+		cache.Set(cacheKey, summary, TimeSpan.FromMinutes(5));
+		logger.LogInformation("Таблица АПЛ ({CacheKey}) загружена из API и сохранена в кэш на 5 минут.", cacheKey);
+
+		return summary;
 	}
 }

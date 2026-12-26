@@ -7,8 +7,15 @@ var connectionString = builder.Configuration.GetConnectionString("DefaultConnect
 builder.Services.AddDbContext<AppDbContext>(options =>
 	options.UseNpgsql(connectionString));
 
-builder.Services.AddHttpClient<FootballDataService>();
-builder.Services.AddHttpClient<MatchAnalystService>();
+// Включаем in-memory кэширование для снижения нагрузки на внешние API
+builder.Services.AddMemoryCache();
+
+// Регистрируем HTTP-клиенты со стандартным пайплайном отказоустойчивости (Retry + Timeout + Circuit Breaker)
+builder.Services.AddHttpClient<FootballDataService>()
+	.AddStandardResilienceHandler();
+
+builder.Services.AddHttpClient<MatchAnalystService>()
+	.AddStandardResilienceHandler();
 
 builder.Services.AddHostedService<MatchSyncWorker>();
 builder.Services.AddHostedService<TelegramBotWorker>();
@@ -20,7 +27,6 @@ var app = builder.Build();
 using (var scope = app.Services.CreateScope())
 {
 	var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-	
 	await db.Database.EnsureCreatedAsync();
 }
 
@@ -35,4 +41,3 @@ app.MapGet("/api/matches", async (AppDbContext db) =>
 
 var port = Environment.GetEnvironmentVariable("PORT") ?? "8080";
 app.Run($"http://0.0.0:{port}");
-
