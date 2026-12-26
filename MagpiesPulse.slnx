@@ -1,4 +1,6 @@
 <Solution>
-  <Project Path="../SmartShopAi/SmartShopAi.Tests/SmartShopAi.Tests.csproj" />
-  <Project Path="MagpiesPulse.csproj" />
+  <Project Path="MagpiesPulse.csproj">
+    <BuildDependency Project="MagpiesPulse.Tests/MagpiesPulse.Tests.csproj" />
+  </Project>
+  <Project Path="MagpiesPulse.Tests/MagpiesPulse.Tests.csproj" />
 </Solution>

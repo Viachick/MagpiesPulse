@@ -16,7 +16,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\MagpiesPulse\MagpiesPulse.csproj" />
+    <ProjectReference Include="..\MagpiesPulse.csproj" />
   </ItemGroup>
 
   <ItemGroup>

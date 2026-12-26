@@ -4,7 +4,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <UserSecretsId>36506741-fa38-4802-b2dd-78f71af33945</UserSecretsId>
+    <UserSecretsId>36506741-fa38-4802-b2dd-78f71af33945</UserSecretsId>	
   </PropertyGroup>
 
   <ItemGroup>
@@ -16,5 +16,12 @@
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
     <PackageReference Include="Telegram.Bot" Version="22.10.5.2" />
   </ItemGroup>
+
+	<ItemGroup>
+		<Compile Remove="MagpiesPulse.Tests\**" />
+		<Content Remove="MagpiesPulse.Tests\**" />
+		<None Remove="MagpiesPulse.Tests\**" />
+		<EmbeddedResource Remove="MagpiesPulse.Tests\**" />
+	</ItemGroup>
 
 </Project>
