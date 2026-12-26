@@ -1,4 +1,5 @@
 # MagpiesPulse — Newcastle United Match Tracker & AI Analyst (.NET 10)
+![.NET Build & Test](https://github.com/Viachick/MagpiesPulse/actions/workflows/dotnet.yml/badge.svg)
 
 An automated football analytics backend and Telegram bot built with **ASP.NET Core (Minimal API)**, **PostgreSQL (EF Core)**, **football-data.org API**, and **Google Gemini AI**.
 
