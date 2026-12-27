@@ -33,7 +33,7 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 		if (update.Message is not { Text: { } text } message) return;
 		var chatId = message.Chat.Id;
 
-		// Определяем язык по умолчанию из профиля Telegram (ru/uk -> ru, остальные -> en)
+		// Определяем язык по умолчанию из профиля Telegram (ru/uk/be -> ru, остальные -> en)
 		string lang = UserLanguages.GetOrAdd(chatId, _ =>
 		{
 			var code = message.From?.LanguageCode?.ToLowerInvariant() ?? "en";
@@ -167,6 +167,31 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 			case "/fulltable":
 				var fullTable = await api.GetPremierLeagueTableSummaryAsync(fullTable: true, lang, ct);
 				await bot.SendMessage(chatId, fullTable, parseMode: ParseMode.Markdown, cancellationToken: ct);
+				break;
+
+			case "/stats":
+				if (!long.TryParse(config["AdminChatId"], out var adminId) || chatId != adminId)
+				{
+					await bot.SendMessage(chatId, "⛔ Доступ запрещён.", cancellationToken: ct);
+					break;
+				}
+
+				var totalSubs = await db.Subscribers.CountAsync(ct);
+				var totalMatches = await db.Matches.CountAsync(ct);
+				var recentSubs = await db.Subscribers
+					.OrderByDescending(s => s.Id)
+					.Take(5)
+					.Select(s => string.IsNullOrWhiteSpace(s.Username) ? $"ID:{s.ChatId}" : $"@{s.Username}")
+					.ToListAsync(ct);
+
+				string recentList = recentSubs.Count > 0 ? string.Join(", ", recentSubs) : "пока нет";
+				await bot.SendMessage(chatId,
+					$"📊 **Статистика MagpiesPulse:**\n\n" +
+					$"👥 Всего подписчиков: **{totalSubs}**\n" +
+					$"🆕 Последние 5: {recentList}\n" +
+					$"⚽ Матчей в базе: **{totalMatches}**\n" +
+					$"🌍 Активных сессий языка в памяти: **{UserLanguages.Count}**",
+					parseMode: ParseMode.Markdown, cancellationToken: ct);
 				break;
 
 			default:
