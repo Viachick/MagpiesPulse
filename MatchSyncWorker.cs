@@ -11,7 +11,6 @@ public class MatchSyncWorker(
 {
 	protected override async Task ExecuteAsync(CancellationToken stoppingToken)
 	{
-		// Первичная синхронизация при запуске
 		var nextDelay = await SyncAndNotifyAsync(stoppingToken);
 
 		while (!stoppingToken.IsCancellationRequested)
@@ -44,7 +43,6 @@ public class MatchSyncWorker(
 				}
 				else
 				{
-					// Проверяем, изменился ли счет во время текущего матча (ГОЛ!)
 					bool isLiveNow = item.Status is "IN_PLAY" or "PAUSED";
 					int oldHome = existing.HomeScore ?? 0;
 					int oldAway = existing.AwayScore ?? 0;
@@ -57,7 +55,8 @@ public class MatchSyncWorker(
 						{
 							string scorerTeam = newHome > oldHome ? item.HomeTeam : item.AwayTeam;
 							var liveReaction = await analyst.GenerateMatchInsightAsync(
-								$"LIVE-событие в матче ({item.Competition}): {item.HomeTeam} {newHome}:{newAway} {item.AwayTeam}. Только что забила команда {scorerTeam}! Напиши эмоциональную live-реакцию для болельщиков Ньюкасла в 2 коротких предложениях.", ct);
+								$"LIVE-событие в матче ({item.Competition}): {item.HomeTeam} {newHome}:{newAway} {item.AwayTeam}. Только что забила команда {scorerTeam}! Напиши эмоциональную live-реакцию для болельщиков Ньюкасла в 2 коротких предложениях.",
+								ct: ct);
 
 							var goalMsg = $"🚨 **ГОООЛ! Изменение счета ({item.Competition})**\n" +
 										  $"⚽ **{item.HomeTeam} {newHome} : {newAway} {item.AwayTeam}**\n\n" +
@@ -89,7 +88,8 @@ public class MatchSyncWorker(
 				{
 					var last5 = await GetLast5FormAsync(db, ct);
 					var insight = await analyst.GenerateMatchInsightAsync(
-						$"Скоро матч ({upcoming.Competition}): {upcoming.HomeTeam} — {upcoming.AwayTeam} ({upcoming.UtcDate:dd.MM HH:mm} UTC). Форма Ньюкасла: {last5}. Дай краткое превью и прогноз в 4-5 предложениях.", ct);
+						$"Скоро матч ({upcoming.Competition}): {upcoming.HomeTeam} — {upcoming.AwayTeam} ({upcoming.UtcDate:dd.MM HH:mm} UTC). Форма Ньюкасла: {last5}. Дай краткое превью и прогноз в 4-5 предложениях.",
+						ct: ct);
 
 					var msg = $"⚫⚪ **Скоро матч Newcastle United!**\n🏆 {upcoming.Competition}\n⚽ **{upcoming.HomeTeam} — {upcoming.AwayTeam}**\n🕒 Начало: {upcoming.UtcDate:dd.MM.yyyy HH:mm} UTC\n\n🧠 **ИИ-превью:**\n{insight}";
 					await BroadcastAsync(bot, subscribers, msg, ct);
@@ -106,7 +106,8 @@ public class MatchSyncWorker(
 				if (finished is not null)
 				{
 					var insight = await analyst.GenerateMatchInsightAsync(
-						$"Завершился матч ({finished.Competition}): {finished.HomeTeam} {finished.HomeScore}:{finished.AwayScore} {finished.AwayTeam}. Дай эмоциональный и точный разбор результата для болельщиков Ньюкасла в 4 предложениях.", ct);
+						$"Завершился матч ({finished.Competition}): {finished.HomeTeam} {finished.HomeScore}:{finished.AwayScore} {finished.AwayTeam}. Дай эмоциональный и точный разбор результата для болельщиков Ньюкасла в 4 предложениях.",
+						ct: ct);
 
 					var msg = $"🏁 **Матч завершен!**\n🏆 {finished.Competition}\n⚽ **{finished.HomeTeam} {finished.HomeScore} : {finished.AwayScore} {finished.AwayTeam}**\n\n🧠 **ИИ-разбор:**\n{insight}";
 					await BroadcastAsync(bot, subscribers, msg, ct);
@@ -116,7 +117,6 @@ public class MatchSyncWorker(
 				}
 			}
 
-			// Если матч идет прямо сейчас или начнется в ближайшие 5 минут — проверяем каждую 1 минуту!
 			bool hasActiveOrStartingMatch = await db.Matches.AnyAsync(
 				m => m.Status == "IN_PLAY" || m.Status == "PAUSED"
 					 || ((m.Status == "SCHEDULED" || m.Status == "TIMED") && m.UtcDate <= DateTime.UtcNow.AddMinutes(5) && m.UtcDate >= DateTime.UtcNow.AddHours(-3)),

@@ -54,10 +54,10 @@ public class FootballDataService(
 		return result;
 	}
 
-	// 2. Получаем таблицу АПЛ с кэшированием на 5 минут (защита от rate-limit внешнего API)
-	public async Task<string> GetPremierLeagueTableSummaryAsync(bool fullTable = false, CancellationToken ct = default)
+	// 2. Получаем таблицу АПЛ с кэшированием на 5 минут и поддержкой языка (RU / EN)
+	public async Task<string> GetPremierLeagueTableSummaryAsync(bool fullTable = false, string lang = "ru", CancellationToken ct = default)
 	{
-		string cacheKey = fullTable ? "pl_table_full" : "pl_table_compact";
+		string cacheKey = $"pl_table_{(fullTable ? "full" : "compact")}_{lang}";
 
 		if (cache.TryGetValue(cacheKey, out string? cachedSummary) && cachedSummary is not null)
 		{
@@ -67,7 +67,8 @@ public class FootballDataService(
 
 		using var req = CreateRequest("competitions/PL/standings");
 		using var res = await httpClient.SendAsync(req, ct);
-		if (!res.IsSuccessStatusCode) return "Не удалось загрузить таблицу АПЛ.";
+		if (!res.IsSuccessStatusCode)
+			return lang == "en" ? "Failed to load Premier League table." : "Не удалось загрузить таблицу АПЛ.";
 
 		using var doc = await JsonDocument.ParseAsync(await res.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
 		var table = doc.RootElement
@@ -76,9 +77,9 @@ public class FootballDataService(
 			.EnumerateArray()
 			.ToList();
 
-		var title = fullTable
-			? "🏆 **Полная таблица АПЛ (20 команд):**\n\n"
-			: "🏆 **Таблица АПЛ (Топ-6 + Newcastle United):**\n\n";
+		var title = lang == "en"
+			? (fullTable ? "🏆 **Full Premier League Table (20 teams):**\n\n" : "🏆 **Premier League Table (Top 6 + Newcastle United):**\n\n")
+			: (fullTable ? "🏆 **Полная таблица АПЛ (20 команд):**\n\n" : "🏆 **Таблица АПЛ (Топ-6 + Newcastle United):**\n\n");
 
 		var sb = new StringBuilder(title);
 		foreach (var row in table)
@@ -94,12 +95,20 @@ public class FootballDataService(
 			{
 				string marker = teamId == NewcastleTeamId ? "⚫⚪ " : "";
 				string diffSign = goalDiff > 0 ? $"+{goalDiff}" : goalDiff.ToString();
-				sb.AppendLine($"{marker}{pos}. **{name}** — {points} очк. ({played} игр, РМ {diffSign})");
+				string stats = lang == "en"
+					? $"{points} pts ({played} MP, GD {diffSign})"
+					: $"{points} очк. ({played} игр, РМ {diffSign})";
+
+				sb.AppendLine($"{marker}{pos}. **{name}** — {stats}");
 			}
 		}
 
 		if (!fullTable)
-			sb.AppendLine("\n📋 _Нажмите /fulltable, чтобы увидеть все 20 команд._");
+		{
+			sb.AppendLine(lang == "en"
+				? "\n📋 _Tap /fulltable to view all 20 teams._"
+				: "\n📋 _Нажмите /fulltable, чтобы увидеть все 20 команд._");
+		}
 
 		var summary = sb.ToString();
 
