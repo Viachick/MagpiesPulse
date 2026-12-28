@@ -7,7 +7,7 @@ An automated football analytics backend and bilingual Telegram bot built with **
 - **Adaptive Live Match & Goal Tracking:** Dynamically switches polling interval from 15 minutes to **1 minute** during active matches (`IN_PLAY` / `PAUSED`), detecting score changes in real time and broadcasting instant goal alerts with AI commentary.
 - **Starting Lineups & Post-Match Stats (Multi-API):** Automatically fetches official Starting XI and tactical formations for both teams 45 minutes before kick-off, plus real goalscorers, possession, shots on target, and corners after full-time via **ESPN Public API** (no extra API key required).
 - **Grounded AI Match Insights:** Generates pre-match previews (2 hours before kickoff) and post-match analytical breakdowns using **Google Gemini API** strictly grounded in verified match statistics, recent team form, and live standings to prevent hallucinations.
-- **Bilingual Interactive Telegram Bot (`EN` / `RU`):** Auto-detects user language from Telegram settings and supports `/start`, `/live`, `/next`, `/last`, `/table`, `/fulltable`, `/lang`, `/stats` (admin-only subscriber metrics), and free-text fan Q&A.
+- **Bilingual Interactive Telegram Bot (`EN` / `RU`):** Features one-tap inline keyboard navigation (`CallbackQuery`), auto-detects user language from Telegram settings, and supports `/start`, `/live`, `/next`, `/last`, `/table`, `/fulltable`, `/lang`, `/stats` (admin-only subscriber metrics), and free-text fan Q&A.
 - **Caching, Resilience & Cloud Deployment:** Uses `IMemoryCache` and Polly resilience policies (`Retry`, `Timeout`, `Circuit Breaker`), packaged in a multi-stage `Dockerfile` for 24/7 hosting (Render + Neon Serverless Postgres).
 
 ## Tech Stack

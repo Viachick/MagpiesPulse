@@ -4,6 +4,7 @@ using Telegram.Bot;
 using Telegram.Bot.Polling;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
+using Telegram.Bot.Types.ReplyMarkups;
 
 namespace MagpiesPulse;
 
@@ -21,7 +22,7 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 		botClient.StartReceiving(
 			updateHandler: HandleUpdateAsync,
 			errorHandler: (_, ex, _) => { Console.WriteLine($"Telegram error: {ex.Message}"); return Task.CompletedTask; },
-			receiverOptions: new ReceiverOptions { AllowedUpdates = [UpdateType.Message] },
+			receiverOptions: new ReceiverOptions { AllowedUpdates = [UpdateType.Message, UpdateType.CallbackQuery] },
 			cancellationToken: stoppingToken
 		);
 
@@ -30,12 +31,32 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 
 	private async Task HandleUpdateAsync(ITelegramBotClient bot, Update update, CancellationToken ct)
 	{
-		if (update.Message is not { Text: { } text } message) return;
-		var chatId = message.Chat.Id;
+		// 1. Обработка нажатий на Inline-кнопки (CallbackQuery)
+		if (update.CallbackQuery is { Data: { } data, Message: { } cbMessage } callback)
+		{
+			await bot.AnswerCallbackQuery(callback.Id, cancellationToken: ct);
+			await ProcessInputAsync(bot, cbMessage.Chat.Id, callback.From.Username, callback.From.LanguageCode, data, ct);
+			return;
+		}
 
+		// 2. Обработка обычных текстовых сообщений и команд
+		if (update.Message is { Text: { } text } message)
+		{
+			await ProcessInputAsync(bot, message.Chat.Id, message.Chat.Username, message.From?.LanguageCode, text, ct);
+		}
+	}
+
+	private async Task ProcessInputAsync(
+		ITelegramBotClient bot,
+		long chatId,
+		string? username,
+		string? languageCode,
+		string text,
+		CancellationToken ct)
+	{
 		string lang = UserLanguages.GetOrAdd(chatId, _ =>
 		{
-			var code = message.From?.LanguageCode?.ToLowerInvariant() ?? "en";
+			var code = languageCode?.ToLowerInvariant() ?? "en";
 			return code is "ru" or "uk" or "be" ? "ru" : "en";
 		});
 
@@ -48,32 +69,34 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 		var analyst = scope.ServiceProvider.GetRequiredService<MatchAnalystService>();
 
 		var command = text.Split(' ')[0].ToLowerInvariant();
+		var keyboard = BuildNavigationKeyboard(lang);
 
 		switch (command)
 		{
 			case "/start":
 				if (!await db.Subscribers.AnyAsync(s => s.ChatId == chatId, ct))
 				{
-					db.Subscribers.Add(new Subscriber { ChatId = chatId, Username = message.Chat.Username });
+					db.Subscribers.Add(new Subscriber { ChatId = chatId, Username = username });
 					await db.SaveChangesAsync(ct);
 				}
 
 				string welcome = lang == "en"
-					? "⚫⚪ **Howay the Lads!** You are subscribed to **Newcastle United** pulse.\n\nCommands:\n/live — current match & live score\n/next — next fixture, lineups & AI preview\n/last — last match result, goalscorers & stats\n/table — Top 6 & PL standings\n/fulltable — full 20-team PL table\n/lang — switch language (EN / RU)\nOr ask any question about the team!"
-					: "⚫⚪ **Howay the Lads!** Вы подписаны на пульс **Newcastle United**.\n\nДоступные команды:\n/live — текущий матч и live-счет\n/next — ближайший матч, составы и ИИ-превью\n/last — результат последней игры, голы и статистика\n/table — топ-6 и позиция в таблице АПЛ\n/fulltable — полная таблица АПЛ (20 команд)\n/lang — сменить язык (RU / EN)\nИли задайте любой вопрос о форме команды!";
+					? "⚫⚪ **Howay the Lads!** You are subscribed to **Newcastle United** pulse.\n\nUse the buttons below or ask any question about the team in chat!"
+					: "⚫⚪ **Howay the Lads!** Вы подписаны на пульс **Newcastle United**.\n\nИспользуйте кнопки меню ниже или задайте любой вопрос о команде в чат!";
 
-				await bot.SendMessage(chatId, welcome, parseMode: ParseMode.Markdown, cancellationToken: ct);
+				await bot.SendMessage(chatId, welcome, parseMode: ParseMode.Markdown, replyMarkup: keyboard, cancellationToken: ct);
 				break;
 
 			case "/lang":
 				lang = lang == "ru" ? "en" : "ru";
 				UserLanguages[chatId] = lang;
+				keyboard = BuildNavigationKeyboard(lang);
 
 				string langMsg = lang == "en"
-					? "🇬🇧 Language switched to **English**! Try /next, /last, /table, or ask a question."
-					: "🇷🇺 Язык переключен на **Русский**! Попробуйте /next, /last, /table или задайте вопрос.";
+					? "🇬🇧 Language switched to **English**! Choose an action below:"
+					: "🇷🇺 Язык переключен на **Русский**! Выберите действие ниже:";
 
-				await bot.SendMessage(chatId, langMsg, parseMode: ParseMode.Markdown, cancellationToken: ct);
+				await bot.SendMessage(chatId, langMsg, parseMode: ParseMode.Markdown, replyMarkup: keyboard, cancellationToken: ct);
 				break;
 
 			case "/live":
@@ -85,9 +108,9 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 				{
 					await bot.SendMessage(chatId,
 						lang == "en"
-							? "⏸ Newcastle United is not playing right now. Tap /next to check the upcoming fixture."
-							: "⏸ Прямо сейчас Newcastle United не играет. Нажмите /next, чтобы узнать дату следующего матча.",
-						cancellationToken: ct);
+							? "⏸ Newcastle United is not playing right now. Tap **Next Match** to check the upcoming fixture."
+							: "⏸ Прямо сейчас Newcastle United не играет. Нажмите **Следующий матч**, чтобы узнать дату игры.",
+						parseMode: ParseMode.Markdown, replyMarkup: keyboard, cancellationToken: ct);
 					break;
 				}
 
@@ -101,7 +124,7 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 
 				await bot.SendMessage(chatId,
 					$"🔴 **{stateLabel}**\n🏆 {liveMatch.Competition}\n⚽ **{liveMatch.HomeTeam} {liveMatch.HomeScore ?? 0} : {liveMatch.AwayScore ?? 0} {liveMatch.AwayTeam}**\n\n{liveNote}",
-					parseMode: ParseMode.Markdown, cancellationToken: ct);
+					parseMode: ParseMode.Markdown, replyMarkup: keyboard, cancellationToken: ct);
 				break;
 
 			case "/next":
@@ -114,7 +137,7 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 				{
 					await bot.SendMessage(chatId,
 						lang == "en" ? "No upcoming scheduled matches found." : "Ближайших запланированных матчей в календаре пока нет.",
-						cancellationToken: ct);
+						replyMarkup: keyboard, cancellationToken: ct);
 					break;
 				}
 
@@ -135,7 +158,7 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 
 				await bot.SendMessage(chatId,
 					$"{nextHeader}\n🏆 {nextMatch.Competition}\n⚽ **{nextMatch.HomeTeam} — {nextMatch.AwayTeam}**\n🕒 {nextMatch.UtcDate:dd.MM.yyyy HH:mm} UTC{lineupBlock}\n\n{aiPreviewLabel}\n{EscapeMd(preview)}",
-					parseMode: ParseMode.Markdown, cancellationToken: ct);
+					parseMode: ParseMode.Markdown, replyMarkup: keyboard, cancellationToken: ct);
 				break;
 
 			case "/last":
@@ -148,7 +171,7 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 				{
 					await bot.SendMessage(chatId,
 						lang == "en" ? "No finished matches in the database yet." : "Сыгранных матчей в базе пока нет.",
-						cancellationToken: ct);
+						replyMarkup: keyboard, cancellationToken: ct);
 					break;
 				}
 
@@ -166,17 +189,17 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 
 				await bot.SendMessage(chatId,
 					$"{lastHeader}\n🏆 {lastMatch.Competition}\n⚽ **{lastMatch.HomeTeam} {lastMatch.HomeScore} : {lastMatch.AwayScore} {lastMatch.AwayTeam}**\n📅 {lastMatch.UtcDate:dd.MM.yyyy}{statsSection}\n\n{aiReviewLabel}\n{EscapeMd(review)}",
-					parseMode: ParseMode.Markdown, cancellationToken: ct);
+					parseMode: ParseMode.Markdown, replyMarkup: keyboard, cancellationToken: ct);
 				break;
 
 			case "/table":
 				var table = await api.GetPremierLeagueTableSummaryAsync(fullTable: false, lang, ct);
-				await bot.SendMessage(chatId, table, parseMode: ParseMode.Markdown, cancellationToken: ct);
+				await bot.SendMessage(chatId, table, parseMode: ParseMode.Markdown, replyMarkup: keyboard, cancellationToken: ct);
 				break;
 
 			case "/fulltable":
 				var fullTable = await api.GetPremierLeagueTableSummaryAsync(fullTable: true, lang, ct);
-				await bot.SendMessage(chatId, fullTable, parseMode: ParseMode.Markdown, cancellationToken: ct);
+				await bot.SendMessage(chatId, fullTable, parseMode: ParseMode.Markdown, replyMarkup: keyboard, cancellationToken: ct);
 				break;
 
 			case "/stats":
@@ -191,38 +214,16 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 				var recentSubs = await db.Subscribers
 					.OrderByDescending(s => s.Id)
 					.Take(5)
-					.Select(s => string.IsNullOrWhiteSpace(s.Username) ? $"ID:{s.ChatId}" : $"@{EscapeMd(s.Username)}")
-					.ToListAsync(ct);
-
+.Select(s => string.IsNullOrWhiteSpace(s.Username) ? $"ID:{s.ChatId}" : $"@{EscapeMd(s.Username)}")
+.ToListAsync(ct);
 				string recentList = recentSubs.Count > 0 ? string.Join(", ", recentSubs) : "пока нет";
 				await bot.SendMessage(chatId,
-					$"📊 **Статистика MagpiesPulse:**\n\n" +
-					$"👥 Всего подписчиков: **{totalSubs}**\n" +
-					$"🆕 Последние 5: {recentList}\n" +
-					$"⚽ Матчей в базе: **{totalMatches}**\n" +
-					$"🌍 Активных сессий языка в памяти: **{UserLanguages.Count}**",
-					parseMode: ParseMode.Markdown, cancellationToken: ct);
-				break;
-
-			case "/testlineup":
-				if (!long.TryParse(config["AdminChatId"], out var testAdminId) || chatId != testAdminId)
-				{
-					await bot.SendMessage(chatId, "⛔ Доступ запрещён.", cancellationToken: ct);
-					break;
-				}
-				var recentGame = await db.Matches
-				.Where(m => m.Status == "FINISHED")
-				.OrderByDescending(m => m.UtcDate)
-				.FirstOrDefaultAsync(ct);
-				if (recentGame is null)
-				{
-					await bot.SendMessage(chatId, "В базе нет завершённых матчей для теста.", cancellationToken: ct);
-					break;
-				}
-				var testLineups = await detailsApi.GetStartingLineupsSummaryAsync(recentGame.UtcDate, lang, ct);
-				await bot.SendMessage(chatId,
-				testLineups is not null ? EscapeMd(testLineups) : "⚠️ ESPN не вернул составы для этого матча.",
-				parseMode: ParseMode.Markdown, cancellationToken: ct);
+				$"📊 Статистика MagpiesPulse:\n\n" +
+				$"👥 Всего подписчиков: {totalSubs}\n" +
+				$"🆕 Последние 5: {recentList}\n" +
+				$"⚽ Матчей в базе: {totalMatches}\n" +
+				$"🌍 Активных сессий языка в памяти: {UserLanguages.Count}",
+				parseMode: ParseMode.Markdown, replyMarkup: keyboard, cancellationToken: ct);
 				break;
 			default:
 				var recentForm = await MatchSyncWorker.GetLast5FormAsync(db, ct);
@@ -231,9 +232,45 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 				? $"Newcastle United fan question: «{text}».\n\nCurrent Premier League Table:\n{currentTable}\n\nLast 5 matches: {recentForm}.\n\nAnswer accurately based on these stats."
 				: $"Вопрос болельщика Newcastle United: «{text}».\n\nАктуальная таблица АПЛ:\n{currentTable}\n\nПоследние 5 матчей клуба: {recentForm}.\n\nОтветь точно и по делу, опираясь на эти данные.";
 				var answer = await analyst.GenerateMatchInsightAsync(qaPrompt, lang, ct);
-				await bot.SendMessage(chatId, answer, cancellationToken: ct);
+				await bot.SendMessage(chatId, answer, replyMarkup: keyboard, cancellationToken: ct);
 				break;
 		}
+	}
+	private static InlineKeyboardMarkup BuildNavigationKeyboard(string lang)
+	{
+		if (lang == "en")
+		{
+			return new InlineKeyboardMarkup(
+			[
+			[
+InlineKeyboardButton.WithCallbackData("📅 Next Match", "/next"),
+InlineKeyboardButton.WithCallbackData("🏁 Last Stats", "/last")
+],
+[
+InlineKeyboardButton.WithCallbackData("🏆 PL Top 6", "/table"),
+InlineKeyboardButton.WithCallbackData("📋 Full Table", "/fulltable")
+],
+[
+InlineKeyboardButton.WithCallbackData("🔴 Live Score", "/live"),
+InlineKeyboardButton.WithCallbackData("🇷🇺 Русский", "/lang")
+]
+			]);
+		}
+		return new InlineKeyboardMarkup(
+		[
+		[
+InlineKeyboardButton.WithCallbackData("📅 Следующий матч", "/next"),
+InlineKeyboardButton.WithCallbackData("🏁 Прошлый матч", "/last")
+],
+[
+InlineKeyboardButton.WithCallbackData("🏆 Топ-6 АПЛ", "/table"),
+InlineKeyboardButton.WithCallbackData("📋 Вся таблица", "/fulltable")
+],
+[
+InlineKeyboardButton.WithCallbackData("🔴 Live-счет", "/live"),
+InlineKeyboardButton.WithCallbackData("🇬🇧 English", "/lang")
+]
+		]);
 	}
 	private static string EscapeMd(string? text)
 	{
