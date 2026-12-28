@@ -9,21 +9,25 @@ public class ApiFootballDetailsService(
 	IMemoryCache cache,
 	ILogger<ApiFootballDetailsService> logger)
 {
-	// Находим ID матча Newcastle United в открытом ESPN API по дате (кэшируем на 4 часа)
-	private async Task<string?> FindEspnEventIdAsync(DateTime utcDate, CancellationToken ct)
+	// Находим лигу и ID матча Newcastle United в открытом ESPN API по диапазону +/- 1 день от даты матча
+	private async Task<(string League, string EventId)?> FindEspnEventAsync(DateTime utcDate, CancellationToken ct)
 	{
-		string dateStr = utcDate.ToString("yyyyMMdd");
-		string cacheKey = $"espn_event_{dateStr}";
+		string dateRange = $"{utcDate.AddDays(-1):yyyyMMdd}-{utcDate.AddDays(1):yyyyMMdd}";
+		string cacheKey = $"espn_event_{dateRange}";
 
-		if (cache.TryGetValue(cacheKey, out string? cachedId) && !string.IsNullOrEmpty(cachedId))
-			return cachedId;
+		if (cache.TryGetValue(cacheKey, out string? cachedValue) && !string.IsNullOrEmpty(cachedValue))
+		{
+			var parts = cachedValue.Split('|');
+			if (parts.Length == 2) return (parts[0], parts[1]);
+		}
 
 		// Проверяем АПЛ (eng.1), Кубок Лиги (eng.league_cup), Кубок Англии (eng.fa) и Лигу Чемпионов (uefa.champions)
 		string[] leagues = ["eng.1", "eng.league_cup", "eng.fa", "uefa.champions"];
+		var baseHost = string.Concat("https://", "site.api.", "https://espn.com");
 
 		foreach (var league in leagues)
 		{
-			var url = $"https://espn.com{league}/scoreboard?dates={dateStr}";
+			var url = $"{baseHost}{league}/scoreboard?dates={dateRange}";
 			using var res = await httpClient.GetAsync(url, ct);
 			if (!res.IsSuccessStatusCode) continue;
 
@@ -38,8 +42,8 @@ public class ApiFootballDetailsService(
 					string eventId = ev.GetProperty("id").GetString() ?? "";
 					if (!string.IsNullOrEmpty(eventId))
 					{
-						cache.Set(cacheKey, eventId, TimeSpan.FromHours(4));
-						return eventId;
+						cache.Set(cacheKey, $"{league}|{eventId}", TimeSpan.FromHours(4));
+						return (league, eventId);
 					}
 				}
 			}
@@ -53,14 +57,15 @@ public class ApiFootballDetailsService(
 	{
 		try
 		{
-			var eventId = await FindEspnEventIdAsync(matchUtcDate, ct);
-			if (eventId is null) return null;
+			var found = await FindEspnEventAsync(matchUtcDate, ct);
+			if (found is null) return null;
 
-			string cacheKey = $"espn_lineups_{eventId}_{lang}";
+			string cacheKey = $"espn_lineups_{found.Value.EventId}_{lang}";
 			if (cache.TryGetValue(cacheKey, out string? cachedLineups))
 				return cachedLineups;
 
-			var url = $"https://espn.com{eventId}";
+			var baseHost = string.Concat("https://", "site.api.", "https://espn.com");
+			var url = $"{baseHost}{found.Value.League}/summary?event={found.Value.EventId}";
 			using var res = await httpClient.GetAsync(url, ct);
 			if (!res.IsSuccessStatusCode) return null;
 
@@ -121,14 +126,15 @@ public class ApiFootballDetailsService(
 	{
 		try
 		{
-			var eventId = await FindEspnEventIdAsync(matchUtcDate, ct);
-			if (eventId is null) return null;
+			var found = await FindEspnEventAsync(matchUtcDate, ct);
+			if (found is null) return null;
 
-			string cacheKey = $"espn_stats_{eventId}_{lang}";
+			string cacheKey = $"espn_stats_{found.Value.EventId}_{lang}";
 			if (cache.TryGetValue(cacheKey, out string? cachedStats))
 				return cachedStats;
 
-			var url = $"https://espn.com{eventId}";
+			var baseHost = string.Concat("https://", "site.api.", "https://espn.com");
+			var url = $"{baseHost}{found.Value.League}/summary?event={found.Value.EventId}";
 			using var res = await httpClient.GetAsync(url, ct);
 			if (!res.IsSuccessStatusCode) return null;
 
@@ -217,5 +223,3 @@ public class ApiFootballDetailsService(
 		}
 	}
 }
-
-
