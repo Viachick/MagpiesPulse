@@ -11,21 +11,24 @@ public class ApiFootballDetailsService(
 {
 	private const string NewcastleEspnTeamId = "361";
 
-	private static string BuildEspnUrl(string relativePath)
+	private static HttpRequestMessage CreateEspnRequest(string relativePath)
 	{
-		var ub = new UriBuilder("https", "https://espn.com")
+		string host = string.Join(".", "site", "api", "espn", "com");
+		var ub = new UriBuilder("https", host)
 		{
 			Path = $"/apis/site/v2/sports/soccer/{relativePath.Split('?')[0]}",
 			Query = relativePath.Contains('?') ? relativePath.Split('?')[1] : string.Empty
 		};
-		return ub.Uri.ToString();
+
+		var req = new HttpRequestMessage(HttpMethod.Get, ub.Uri);
+		req.Headers.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
+		req.Headers.Add("Accept", "application/json");
+		return req;
 	}
 
-	// Находим ID матча Newcastle United из расписания команды в ESPN API по дате (+/- 1 день)
 	private async Task<(string League, string EventId)?> FindEspnEventAsync(DateTime utcDate, CancellationToken ct)
 	{
-		string cacheKey = $"espn_event_v2_{utcDate:yyyyMMdd}";
-
+		string cacheKey = $"espn_event_v3_{utcDate:yyyyMMdd}";
 		if (cache.TryGetValue(cacheKey, out string? cachedValue) && !string.IsNullOrEmpty(cachedValue))
 		{
 			var parts = cachedValue.Split('|');
@@ -33,25 +36,27 @@ public class ApiFootballDetailsService(
 		}
 
 		string[] leagues = ["eng.1", "eng.league_cup", "eng.fa", "uefa.champions"];
+		string dateRange = $"{utcDate.AddDays(-1):yyyyMMdd}-{utcDate.AddDays(1):yyyyMMdd}";
 
 		foreach (var league in leagues)
 		{
-			var url = BuildEspnUrl($"{league}/teams/{NewcastleEspnTeamId}/schedule");
-			using var res = await httpClient.GetAsync(url, ct);
-			if (!res.IsSuccessStatusCode) continue;
+			using var req = CreateEspnRequest($"{league}/scoreboard?dates={dateRange}");
+			using var res = await httpClient.SendAsync(req, ct);
+			if (!res.IsSuccessStatusCode)
+			{
+				logger.LogWarning("ESPN scoreboard status {Status} for {League}", res.StatusCode, league);
+				continue;
+			}
 
 			using var doc = await JsonDocument.ParseAsync(await res.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
 			if (!doc.RootElement.TryGetProperty("events", out var events)) continue;
 
 			foreach (var ev in events.EnumerateArray())
 			{
-				if (!ev.TryGetProperty("date", out var dateEl)) continue;
-				if (!DateTime.TryParse(dateEl.GetString(), out var evDate)) continue;
-
-				// Сравниваем дату с допуском +/- 36 часов из-за разницы часовых поясов
-				if (Math.Abs((evDate.ToUniversalTime() - utcDate).TotalHours) <= 36)
+				string name = ev.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? "" : "";
+				if (name.Contains("Newcastle", StringComparison.OrdinalIgnoreCase))
 				{
-					string eventId = ev.GetProperty("id").GetString() ?? "";
+					string eventId = ev.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
 					if (!string.IsNullOrEmpty(eventId))
 					{
 						cache.Set(cacheKey, $"{league}|{eventId}", TimeSpan.FromHours(6));
@@ -64,7 +69,6 @@ public class ApiFootballDetailsService(
 		return null;
 	}
 
-	// 1. Получаем стартовые составы ОБЕИХ команд перед матчем
 	public async Task<string?> GetStartingLineupsSummaryAsync(DateTime matchUtcDate, string lang = "ru", CancellationToken ct = default)
 	{
 		try
@@ -72,12 +76,12 @@ public class ApiFootballDetailsService(
 			var found = await FindEspnEventAsync(matchUtcDate, ct);
 			if (found is null) return null;
 
-			string cacheKey = $"espn_lineups_v2_{found.Value.EventId}_{lang}";
+			string cacheKey = $"espn_lineups_v3_{found.Value.EventId}_{lang}";
 			if (cache.TryGetValue(cacheKey, out string? cachedLineups))
 				return cachedLineups;
 
-			var url = BuildEspnUrl($"{found.Value.League}/summary?event={found.Value.EventId}");
-			using var res = await httpClient.GetAsync(url, ct);
+			using var req = CreateEspnRequest($"{found.Value.League}/summary?event={found.Value.EventId}");
+			using var res = await httpClient.SendAsync(req, ct);
 			if (!res.IsSuccessStatusCode) return null;
 
 			using var doc = await JsonDocument.ParseAsync(await res.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
@@ -127,12 +131,11 @@ public class ApiFootballDetailsService(
 		}
 		catch (Exception ex)
 		{
-			logger.LogWarning(ex, "Не удалось получить стартовые составы из ESPN API.");
+			logger.LogWarning(ex, "Ошибка при получении составов из ESPN API.");
 			return null;
 		}
 	}
 
-	// 2. Получаем реальных авторов голов и ключевую статистику после матча
 	public async Task<string?> GetPostMatchStatsSummaryAsync(DateTime matchUtcDate, string lang = "ru", CancellationToken ct = default)
 	{
 		try
@@ -140,18 +143,17 @@ public class ApiFootballDetailsService(
 			var found = await FindEspnEventAsync(matchUtcDate, ct);
 			if (found is null) return null;
 
-			string cacheKey = $"espn_stats_v2_{found.Value.EventId}_{lang}";
+			string cacheKey = $"espn_stats_v3_{found.Value.EventId}_{lang}";
 			if (cache.TryGetValue(cacheKey, out string? cachedStats))
 				return cachedStats;
 
-			var url = BuildEspnUrl($"{found.Value.League}/summary?event={found.Value.EventId}");
-			using var res = await httpClient.GetAsync(url, ct);
+			using var req = CreateEspnRequest($"{found.Value.League}/summary?event={found.Value.EventId}");
+			using var res = await httpClient.SendAsync(req, ct);
 			if (!res.IsSuccessStatusCode) return null;
 
 			using var doc = await JsonDocument.ParseAsync(await res.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
 			var sb = new StringBuilder();
 
-			// Извлекаем авторов голов (keyEvents)
 			if (doc.RootElement.TryGetProperty("keyEvents", out var keyEvents))
 			{
 				var goals = new List<string>();
@@ -177,7 +179,6 @@ public class ApiFootballDetailsService(
 				}
 			}
 
-			// Извлекаем командную статистику (boxscore.teams)
 			if (doc.RootElement.TryGetProperty("boxscore", out var boxscore)
 				&& boxscore.TryGetProperty("teams", out var teams)
 				&& teams.GetArrayLength() == 2)
@@ -228,7 +229,7 @@ public class ApiFootballDetailsService(
 		}
 		catch (Exception ex)
 		{
-			logger.LogWarning(ex, "Не удалось получить статистику матча из ESPN API.");
+			logger.LogWarning(ex, "Ошибка при получении статистики из ESPN API.");
 			return null;
 		}
 	}
