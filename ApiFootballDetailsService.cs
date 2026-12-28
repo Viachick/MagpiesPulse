@@ -9,14 +9,15 @@ public class ApiFootballDetailsService(
 	IMemoryCache cache,
 	ILogger<ApiFootballDetailsService> logger)
 {
-	private static string BuildEspnUrl(string relativePath) =>
-		string.Concat("https://", "site.api.", "https://espn.com", relativePath);
+	private const string NewcastleEspnTeamId = "361";
 
-	// Находим лигу и ID матча Newcastle United в открытом ESPN API по диапазону +/- 1 день от даты матча
+	private static string BuildEspnUrl(string relativePath) =>
+		"https://" + "https://espn.com" + relativePath;
+
+	// Находим ID матча Newcastle United из расписания команды в ESPN API по дате (+/- 1 день)
 	private async Task<(string League, string EventId)?> FindEspnEventAsync(DateTime utcDate, CancellationToken ct)
 	{
-		string dateRange = $"{utcDate.AddDays(-1):yyyyMMdd}-{utcDate.AddDays(1):yyyyMMdd}";
-		string cacheKey = $"espn_event_{dateRange}";
+		string cacheKey = $"espn_event_v2_{utcDate:yyyyMMdd}";
 
 		if (cache.TryGetValue(cacheKey, out string? cachedValue) && !string.IsNullOrEmpty(cachedValue))
 		{
@@ -28,7 +29,7 @@ public class ApiFootballDetailsService(
 
 		foreach (var league in leagues)
 		{
-			var url = BuildEspnUrl($"{league}/scoreboard?dates={dateRange}");
+			var url = BuildEspnUrl($"{league}/teams/{NewcastleEspnTeamId}/schedule");
 			using var res = await httpClient.GetAsync(url, ct);
 			if (!res.IsSuccessStatusCode) continue;
 
@@ -37,13 +38,16 @@ public class ApiFootballDetailsService(
 
 			foreach (var ev in events.EnumerateArray())
 			{
-				string name = ev.GetProperty("name").GetString() ?? "";
-				if (name.Contains("Newcastle", StringComparison.OrdinalIgnoreCase))
+				if (!ev.TryGetProperty("date", out var dateEl)) continue;
+				if (!DateTime.TryParse(dateEl.GetString(), out var evDate)) continue;
+
+				// Сравниваем дату с допуском +/- 36 часов из-за разницы часовых поясов
+				if (Math.Abs((evDate.ToUniversalTime() - utcDate).TotalHours) <= 36)
 				{
 					string eventId = ev.GetProperty("id").GetString() ?? "";
 					if (!string.IsNullOrEmpty(eventId))
 					{
-						cache.Set(cacheKey, $"{league}|{eventId}", TimeSpan.FromHours(4));
+						cache.Set(cacheKey, $"{league}|{eventId}", TimeSpan.FromHours(6));
 						return (league, eventId);
 					}
 				}
@@ -61,7 +65,7 @@ public class ApiFootballDetailsService(
 			var found = await FindEspnEventAsync(matchUtcDate, ct);
 			if (found is null) return null;
 
-			string cacheKey = $"espn_lineups_{found.Value.EventId}_{lang}";
+			string cacheKey = $"espn_lineups_v2_{found.Value.EventId}_{lang}";
 			if (cache.TryGetValue(cacheKey, out string? cachedLineups))
 				return cachedLineups;
 
@@ -129,7 +133,7 @@ public class ApiFootballDetailsService(
 			var found = await FindEspnEventAsync(matchUtcDate, ct);
 			if (found is null) return null;
 
-			string cacheKey = $"espn_stats_{found.Value.EventId}_{lang}";
+			string cacheKey = $"espn_stats_v2_{found.Value.EventId}_{lang}";
 			if (cache.TryGetValue(cacheKey, out string? cachedStats))
 				return cachedStats;
 
