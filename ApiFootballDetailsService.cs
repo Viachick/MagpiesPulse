@@ -9,8 +9,6 @@ public class ApiFootballDetailsService(
 	IMemoryCache cache,
 	ILogger<ApiFootballDetailsService> logger)
 {
-	private const string NewcastleEspnTeamId = "361";
-
 	private static HttpRequestMessage CreateEspnRequest(string relativePath)
 	{
 		string host = string.Join(".", "site", "api", "espn", "com");
@@ -26,41 +24,37 @@ public class ApiFootballDetailsService(
 		return req;
 	}
 
-	private async Task<(string League, string EventId)?> FindEspnEventAsync(DateTime utcDate, CancellationToken ct)
+	// Находим JSON матча Newcastle United на конкретную дату (ESPN принимает только одиночную дату yyyyMMdd)
+	private async Task<(string League, string EventId, string EventJson)?> FindEspnEventAsync(DateTime utcDate, CancellationToken ct)
 	{
-		string cacheKey = $"espn_event_v3_{utcDate:yyyyMMdd}";
-		if (cache.TryGetValue(cacheKey, out string? cachedValue) && !string.IsNullOrEmpty(cachedValue))
-		{
-			var parts = cachedValue.Split('|');
-			if (parts.Length == 2) return (parts[0], parts[1]);
-		}
+		string cacheKey = $"espn_ev_json_{utcDate:yyyyMMdd}";
+		if (cache.TryGetValue(cacheKey, out (string League, string EventId, string EventJson) cached))
+			return cached;
 
 		string[] leagues = ["eng.1", "eng.league_cup", "eng.fa", "uefa.champions"];
-		string dateRange = $"{utcDate.AddDays(-1):yyyyMMdd}-{utcDate.AddDays(1):yyyyMMdd}";
+		string[] candidateDates = [utcDate.ToString("yyyyMMdd"), utcDate.AddDays(-1).ToString("yyyyMMdd")];
 
-		foreach (var league in leagues)
+		foreach (var dateStr in candidateDates)
 		{
-			using var req = CreateEspnRequest($"{league}/scoreboard?dates={dateRange}");
-			using var res = await httpClient.SendAsync(req, ct);
-			if (!res.IsSuccessStatusCode)
+			foreach (var league in leagues)
 			{
-				logger.LogWarning("ESPN scoreboard status {Status} for {League}", res.StatusCode, league);
-				continue;
-			}
+				using var req = CreateEspnRequest($"{league}/scoreboard?dates={dateStr}");
+				using var res = await httpClient.SendAsync(req, ct);
+				if (!res.IsSuccessStatusCode) continue;
 
-			using var doc = await JsonDocument.ParseAsync(await res.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
-			if (!doc.RootElement.TryGetProperty("events", out var events)) continue;
+				using var doc = await JsonDocument.ParseAsync(await res.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+				if (!doc.RootElement.TryGetProperty("events", out var events)) continue;
 
-			foreach (var ev in events.EnumerateArray())
-			{
-				string name = ev.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? "" : "";
-				if (name.Contains("Newcastle", StringComparison.OrdinalIgnoreCase))
+				foreach (var ev in events.EnumerateArray())
 				{
-					string eventId = ev.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
-					if (!string.IsNullOrEmpty(eventId))
+					string name = ev.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? "" : "";
+					if (name.Contains("Newcastle", StringComparison.OrdinalIgnoreCase))
 					{
-						cache.Set(cacheKey, $"{league}|{eventId}", TimeSpan.FromHours(6));
-						return (league, eventId);
+						string eventId = ev.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
+						string rawJson = ev.GetRawText();
+						var result = (league, eventId, rawJson);
+						cache.Set(cacheKey, result, TimeSpan.FromHours(4));
+						return result;
 					}
 				}
 			}
@@ -69,6 +63,7 @@ public class ApiFootballDetailsService(
 		return null;
 	}
 
+	// 1. Получаем стартовые составы ОБЕИХ команд перед матчем через summary?event=...
 	public async Task<string?> GetStartingLineupsSummaryAsync(DateTime matchUtcDate, string lang = "ru", CancellationToken ct = default)
 	{
 		try
@@ -76,7 +71,7 @@ public class ApiFootballDetailsService(
 			var found = await FindEspnEventAsync(matchUtcDate, ct);
 			if (found is null) return null;
 
-			string cacheKey = $"espn_lineups_v3_{found.Value.EventId}_{lang}";
+			string cacheKey = $"espn_lineups_v4_{found.Value.EventId}_{lang}";
 			if (cache.TryGetValue(cacheKey, out string? cachedLineups))
 				return cachedLineups;
 
@@ -136,6 +131,7 @@ public class ApiFootballDetailsService(
 		}
 	}
 
+	// 2. Получаем реальных авторов голов и статистику прямо из JSON ответа scoreboard!
 	public async Task<string?> GetPostMatchStatsSummaryAsync(DateTime matchUtcDate, string lang = "ru", CancellationToken ct = default)
 	{
 		try
@@ -143,31 +139,38 @@ public class ApiFootballDetailsService(
 			var found = await FindEspnEventAsync(matchUtcDate, ct);
 			if (found is null) return null;
 
-			string cacheKey = $"espn_stats_v3_{found.Value.EventId}_{lang}";
+			string cacheKey = $"espn_stats_v4_{found.Value.EventId}_{lang}";
 			if (cache.TryGetValue(cacheKey, out string? cachedStats))
 				return cachedStats;
 
-			using var req = CreateEspnRequest($"{found.Value.League}/summary?event={found.Value.EventId}");
-			using var res = await httpClient.SendAsync(req, ct);
-			if (!res.IsSuccessStatusCode) return null;
+			using var doc = JsonDocument.Parse(found.Value.EventJson);
+			if (!doc.RootElement.TryGetProperty("competitions", out var comps) || comps.GetArrayLength() == 0)
+				return null;
 
-			using var doc = await JsonDocument.ParseAsync(await res.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+			var comp = comps[0];
 			var sb = new StringBuilder();
 
-			if (doc.RootElement.TryGetProperty("keyEvents", out var keyEvents))
+			// 1. Авторы голов из competitions[0].details (где scoringPlay == true)
+			if (comp.TryGetProperty("details", out var details))
 			{
 				var goals = new List<string>();
-				foreach (var ev in keyEvents.EnumerateArray())
+				foreach (var d in details.EnumerateArray())
 				{
-					string typeText = ev.TryGetProperty("type", out var tEl) && tEl.TryGetProperty("text", out var txt)
-						? txt.GetString() ?? "" : "";
-
-					if (typeText.Contains("Goal", StringComparison.OrdinalIgnoreCase))
+					if (d.TryGetProperty("scoringPlay", out var sp) && sp.GetBoolean())
 					{
-						string clock = ev.TryGetProperty("clock", out var cEl) && cEl.TryGetProperty("displayValue", out var dv)
+						string clock = d.TryGetProperty("clock", out var cEl) && cEl.TryGetProperty("displayValue", out var dv)
 							? dv.GetString() ?? "" : "";
-						string shortText = ev.TryGetProperty("shortText", out var sEl) ? sEl.GetString() ?? typeText : typeText;
-						goals.Add($"• {clock} — {shortText}");
+						string scorer = "Unknown";
+						if (d.TryGetProperty("athletesInvolved", out var ath) && ath.GetArrayLength() > 0)
+						{
+							scorer = ath[0].TryGetProperty("displayName", out var dn) ? dn.GetString() ?? "Unknown" : "Unknown";
+						}
+
+						bool isPen = d.TryGetProperty("penaltyKick", out var pk) && pk.GetBoolean();
+						bool isOg = d.TryGetProperty("ownGoal", out var og) && og.GetBoolean();
+						string tag = isPen ? " (pen.)" : isOg ? " (OG)" : "";
+
+						goals.Add($"• {clock} — {scorer}{tag}");
 					}
 				}
 
@@ -179,12 +182,11 @@ public class ApiFootballDetailsService(
 				}
 			}
 
-			if (doc.RootElement.TryGetProperty("boxscore", out var boxscore)
-				&& boxscore.TryGetProperty("teams", out var teams)
-				&& teams.GetArrayLength() == 2)
+			// 2. Статистика команд из competitions[0].competitors[].statistics
+			if (comp.TryGetProperty("competitors", out var competitors) && competitors.GetArrayLength() == 2)
 			{
-				string homeName = teams[0].GetProperty("team").GetProperty("shortDisplayName").GetString() ?? "Home";
-				string awayName = teams[1].GetProperty("team").GetProperty("shortDisplayName").GetString() ?? "Away";
+				string homeName = competitors[0].GetProperty("team").GetProperty("shortDisplayName").GetString() ?? "Home";
+				string awayName = competitors[1].GetProperty("team").GetProperty("shortDisplayName").GetString() ?? "Away";
 
 				string GetStat(JsonElement teamEl, string statName)
 				{
@@ -197,14 +199,14 @@ public class ApiFootballDetailsService(
 					return "-";
 				}
 
-				string homePoss = GetStat(teams[0], "possessionPct");
-				string awayPoss = GetStat(teams[1], "possessionPct");
-				string homeShots = GetStat(teams[0], "totalShots");
-				string awayShots = GetStat(teams[1], "totalShots");
-				string homeOnTarget = GetStat(teams[0], "shotsOnTarget");
-				string awayOnTarget = GetStat(teams[1], "shotsOnTarget");
-				string homeCorners = GetStat(teams[0], "wonCorners");
-				string awayCorners = GetStat(teams[1], "wonCorners");
+				string homePoss = GetStat(competitors[0], "possessionPct");
+				string awayPoss = GetStat(competitors[1], "possessionPct");
+				string homeShots = GetStat(competitors[0], "totalShots");
+				string awayShots = GetStat(competitors[1], "totalShots");
+				string homeOnTarget = GetStat(competitors[0], "shotsOnTarget");
+				string awayOnTarget = GetStat(competitors[1], "shotsOnTarget");
+				string homeCorners = GetStat(competitors[0], "wonCorners");
+				string awayCorners = GetStat(competitors[1], "wonCorners");
 
 				if (homePoss != "-" || homeShots != "-")
 				{
@@ -229,7 +231,7 @@ public class ApiFootballDetailsService(
 		}
 		catch (Exception ex)
 		{
-			logger.LogWarning(ex, "Ошибка при получении статистики из ESPN API.");
+			logger.LogWarning(ex, "Ошибка при парсинге статистики из ESPN API.");
 			return null;
 		}
 	}
