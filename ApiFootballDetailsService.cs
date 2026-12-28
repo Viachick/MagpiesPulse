@@ -11,8 +11,15 @@ public class ApiFootballDetailsService(
 {
 	private const string NewcastleEspnTeamId = "361";
 
-	private static string BuildEspnUrl(string relativePath) =>
-		"https://" + "https://espn.com" + relativePath;
+	private static string BuildEspnUrl(string relativePath)
+	{
+		var ub = new UriBuilder("https", "https://espn.com")
+		{
+			Path = $"/apis/site/v2/sports/soccer/{relativePath.Split('?')[0]}",
+			Query = relativePath.Contains('?') ? relativePath.Split('?')[1] : string.Empty
+		};
+		return ub.Uri.ToString();
+	}
 
 	// Находим ID матча Newcastle United из расписания команды в ESPN API по дате (+/- 1 день)
 	private async Task<(string League, string EventId)?> FindEspnEventAsync(DateTime utcDate, CancellationToken ct)
