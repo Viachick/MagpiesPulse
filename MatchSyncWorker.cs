@@ -27,6 +27,7 @@ public class MatchSyncWorker(
 			using var scope = scopeFactory.CreateScope();
 			var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 			var api = scope.ServiceProvider.GetRequiredService<FootballDataService>();
+			var detailsApi = scope.ServiceProvider.GetRequiredService<ApiFootballDetailsService>();
 			var analyst = scope.ServiceProvider.GetRequiredService<MatchAnalystService>();
 
 			var freshMatches = await api.FetchNewcastleMatchesAsync(ct);
@@ -98,18 +99,45 @@ public class MatchSyncWorker(
 					await db.SaveChangesAsync(ct);
 				}
 
-				// 2. Итоги после финального свистка
+				// 2. Стартовые составы обеих команд за 45 минут до игры
+				var lineupMatch = await db.Matches
+					.Where(m => !m.LineupNotified && (m.Status == "SCHEDULED" || m.Status == "TIMED")
+								&& m.UtcDate > now && m.UtcDate <= now.AddMinutes(45))
+					.FirstOrDefaultAsync(ct);
+
+				if (lineupMatch is not null)
+				{
+					var lineupsText = await detailsApi.GetStartingLineupsSummaryAsync(lineupMatch.UtcDate, "ru", ct);
+					if (!string.IsNullOrWhiteSpace(lineupsText))
+					{
+						var tacticalNote = await analyst.GenerateMatchInsightAsync(
+							$"Стартовые составы на матч {lineupMatch.HomeTeam} — {lineupMatch.AwayTeam}:\n{lineupsText}\nДай короткий тактический комментарий (2-3 предложения) по выбору игроков и схемам.",
+							ct: ct);
+
+						var lineupMsg = $"📣 **Официальные стартовые составы!**\n⚽ **{lineupMatch.HomeTeam} — {lineupMatch.AwayTeam}**\n\n{lineupsText}\n\n🧠 **Тактический взгляд:**\n{tacticalNote}";
+						await BroadcastAsync(bot, subscribers, lineupMsg, ct);
+
+						lineupMatch.LineupNotified = true;
+						await db.SaveChangesAsync(ct);
+					}
+				}
+
+				// 3. Итоги + авторы голов + статистика после финального свистка
 				var finished = await db.Matches
 					.Where(m => !m.PostMatchNotified && m.Status == "FINISHED" && m.UtcDate >= now.AddHours(-24))
 					.FirstOrDefaultAsync(ct);
 
 				if (finished is not null)
 				{
+					var postStats = await detailsApi.GetPostMatchStatsSummaryAsync(finished.UtcDate, "ru", ct);
+					string statsContext = string.IsNullOrWhiteSpace(postStats) ? "" : $"\n\nДетальная статистика матча:\n{postStats}";
+
 					var insight = await analyst.GenerateMatchInsightAsync(
-						$"Завершился матч ({finished.Competition}): {finished.HomeTeam} {finished.HomeScore}:{finished.AwayScore} {finished.AwayTeam}. Дай эмоциональный и точный разбор результата для болельщиков Ньюкасла в 4 предложениях.",
+						$"Завершился матч ({finished.Competition}): {finished.HomeTeam} {finished.HomeScore}:{finished.AwayScore} {finished.AwayTeam}.{statsContext}\nДай эмоциональный и точный разбор результата для болельщиков Ньюкасла в 4 предложениях, опираясь на авторов голов и статистику.",
 						ct: ct);
 
-					var msg = $"🏁 **Матч завершен!**\n🏆 {finished.Competition}\n⚽ **{finished.HomeTeam} {finished.HomeScore} : {finished.AwayScore} {finished.AwayTeam}**\n\n🧠 **ИИ-разбор:**\n{insight}";
+					string statsBlock = string.IsNullOrWhiteSpace(postStats) ? "" : $"\n\n{postStats}";
+					var msg = $"🏁 **Матч завершен!**\n🏆 {finished.Competition}\n⚽ **{finished.HomeTeam} {finished.HomeScore} : {finished.AwayScore} {finished.AwayTeam}**{statsBlock}\n\n🧠 **ИИ-разбор:**\n{insight}";
 					await BroadcastAsync(bot, subscribers, msg, ct);
 
 					finished.PostMatchNotified = true;
@@ -119,7 +147,7 @@ public class MatchSyncWorker(
 
 			bool hasActiveOrStartingMatch = await db.Matches.AnyAsync(
 				m => m.Status == "IN_PLAY" || m.Status == "PAUSED"
-					 || ((m.Status == "SCHEDULED" || m.Status == "TIMED") && m.UtcDate <= DateTime.UtcNow.AddMinutes(5) && m.UtcDate >= DateTime.UtcNow.AddHours(-3)),
+					 || ((m.Status == "SCHEDULED" || m.Status == "TIMED") && m.UtcDate <= DateTime.UtcNow.AddMinutes(45) && m.UtcDate >= DateTime.UtcNow.AddHours(-3)),
 				ct);
 
 			return hasActiveOrStartingMatch ? TimeSpan.FromMinutes(1) : TimeSpan.FromMinutes(15);

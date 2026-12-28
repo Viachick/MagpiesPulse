@@ -33,7 +33,6 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 		if (update.Message is not { Text: { } text } message) return;
 		var chatId = message.Chat.Id;
 
-		// Определяем язык по умолчанию из профиля Telegram (ru/uk/be -> ru, остальные -> en)
 		string lang = UserLanguages.GetOrAdd(chatId, _ =>
 		{
 			var code = message.From?.LanguageCode?.ToLowerInvariant() ?? "en";
@@ -45,6 +44,7 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 		using var scope = scopeFactory.CreateScope();
 		var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 		var api = scope.ServiceProvider.GetRequiredService<FootballDataService>();
+		var detailsApi = scope.ServiceProvider.GetRequiredService<ApiFootballDetailsService>();
 		var analyst = scope.ServiceProvider.GetRequiredService<MatchAnalystService>();
 
 		var command = text.Split(' ')[0].ToLowerInvariant();
@@ -59,8 +59,8 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 				}
 
 				string welcome = lang == "en"
-					? "⚫⚪ **Howay the Lads!** You are subscribed to **Newcastle United** pulse.\n\nCommands:\n/live — current match & live score\n/next — next fixture & AI preview\n/last — last match result & AI review\n/table — Top 6 & PL standings\n/fulltable — full 20-team PL table\n/lang — switch language (EN / RU)\nOr ask any question about the team!"
-					: "⚫⚪ **Howay the Lads!** Вы подписаны на пульс **Newcastle United**.\n\nДоступные команды:\n/live — текущий матч и live-счет\n/next — ближайший матч и ИИ-превью\n/last — результат последней игры и разбор\n/table — топ-6 и позиция в таблице АПЛ\n/fulltable — полная таблица АПЛ (20 команд)\n/lang — сменить язык (RU / EN)\nИли задайте любой вопрос о форме команды!";
+					? "⚫⚪ **Howay the Lads!** You are subscribed to **Newcastle United** pulse.\n\nCommands:\n/live — current match & live score\n/next — next fixture, lineups & AI preview\n/last — last match result, goalscorers & stats\n/table — Top 6 & PL standings\n/fulltable — full 20-team PL table\n/lang — switch language (EN / RU)\nOr ask any question about the team!"
+					: "⚫⚪ **Howay the Lads!** Вы подписаны на пульс **Newcastle United**.\n\nДоступные команды:\n/live — текущий матч и live-счет\n/next — ближайший матч, составы и ИИ-превью\n/last — результат последней игры, голы и статистика\n/table — топ-6 и позиция в таблице АПЛ\n/fulltable — полная таблица АПЛ (20 команд)\n/lang — сменить язык (RU / EN)\nИли задайте любой вопрос о форме команды!";
 
 				await bot.SendMessage(chatId, welcome, parseMode: ParseMode.Markdown, cancellationToken: ct);
 				break;
@@ -118,17 +118,24 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 					break;
 				}
 
+				// Если до матча осталось меньше 75 минут, пробуем подтянуть официальные составы
+				string? lineups = nextMatch.UtcDate <= DateTime.UtcNow.AddMinutes(75)
+					? await detailsApi.GetStartingLineupsSummaryAsync(nextMatch.UtcDate, lang, ct)
+					: null;
+
 				var form = await MatchSyncWorker.GetLast5FormAsync(db, ct);
+				string lineupPromptPart = string.IsNullOrWhiteSpace(lineups) ? "" : $"\nConfirmed Starting Lineups:\n{lineups}";
 				string nextPrompt = lang == "en"
-					? $"Upcoming Newcastle United match ({nextMatch.Competition}): {nextMatch.HomeTeam} vs {nextMatch.AwayTeam}, kickoff {nextMatch.UtcDate:dd.MM.yyyy HH:mm} UTC. Last 5 Newcastle games: {form}. Give a concise match preview in 4 sentences."
-					: $"Ближайший матч Newcastle United ({nextMatch.Competition}): {nextMatch.HomeTeam} — {nextMatch.AwayTeam}, дата {nextMatch.UtcDate:dd.MM.yyyy HH:mm} UTC. Последние 5 игр Ньюкасла: {form}. Сделай краткое превью.";
+					? $"Upcoming Newcastle United match ({nextMatch.Competition}): {nextMatch.HomeTeam} vs {nextMatch.AwayTeam}, kickoff {nextMatch.UtcDate:dd.MM.yyyy HH:mm} UTC. Last 5 Newcastle games: {form}.{lineupPromptPart}\nGive a concise match preview in 4 sentences."
+					: $"Ближайший матч Newcastle United ({nextMatch.Competition}): {nextMatch.HomeTeam} — {nextMatch.AwayTeam}, дата {nextMatch.UtcDate:dd.MM.yyyy HH:mm} UTC. Последние 5 игр Ньюкасла: {form}.{lineupPromptPart}\nСделай краткое превью.";
 
 				var preview = await analyst.GenerateMatchInsightAsync(nextPrompt, lang, ct);
 				string nextHeader = lang == "en" ? "📅 **Next Match:**" : "📅 **Ближайший матч:**";
 				string aiPreviewLabel = lang == "en" ? "🧠 **AI Preview:**" : "🧠 **ИИ-превью:**";
+				string lineupBlock = string.IsNullOrWhiteSpace(lineups) ? "" : $"\n\n{lineups}";
 
 				await bot.SendMessage(chatId,
-					$"{nextHeader}\n🏆 {nextMatch.Competition}\n⚽ **{nextMatch.HomeTeam} — {nextMatch.AwayTeam}**\n🕒 {nextMatch.UtcDate:dd.MM.yyyy HH:mm} UTC\n\n{aiPreviewLabel}\n{preview}",
+					$"{nextHeader}\n🏆 {nextMatch.Competition}\n⚽ **{nextMatch.HomeTeam} — {nextMatch.AwayTeam}**\n🕒 {nextMatch.UtcDate:dd.MM.yyyy HH:mm} UTC{lineupBlock}\n\n{aiPreviewLabel}\n{preview}",
 					parseMode: ParseMode.Markdown, cancellationToken: ct);
 				break;
 
@@ -146,16 +153,20 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 					break;
 				}
 
+				var matchStats = await detailsApi.GetPostMatchStatsSummaryAsync(lastMatch.UtcDate, lang, ct);
+				string statsPromptPart = string.IsNullOrWhiteSpace(matchStats) ? "" : $"\nDetailed match stats:\n{matchStats}";
+
 				string lastPrompt = lang == "en"
-					? $"Latest Newcastle United match ({lastMatch.Competition}): {lastMatch.HomeTeam} {lastMatch.HomeScore}:{lastMatch.AwayScore} {lastMatch.AwayTeam} ({lastMatch.UtcDate:dd.MM.yyyy}). Give a concise post-match analysis in 4 sentences."
-					: $"Последний матч Newcastle United ({lastMatch.Competition}): {lastMatch.HomeTeam} {lastMatch.HomeScore}:{lastMatch.AwayScore} {lastMatch.AwayTeam} ({lastMatch.UtcDate:dd.MM.yyyy}). Дай краткий анализ этой игры.";
+					? $"Latest Newcastle United match ({lastMatch.Competition}): {lastMatch.HomeTeam} {lastMatch.HomeScore}:{lastMatch.AwayScore} {lastMatch.AwayTeam} ({lastMatch.UtcDate:dd.MM.yyyy}).{statsPromptPart}\nGive a concise post-match analysis in 4 sentences based on the goalscorers and stats."
+					: $"Последний матч Newcastle United ({lastMatch.Competition}): {lastMatch.HomeTeam} {lastMatch.HomeScore}:{lastMatch.AwayScore} {lastMatch.AwayTeam} ({lastMatch.UtcDate:dd.MM.yyyy}).{statsPromptPart}\nДай краткий анализ этой игры, опираясь на авторов голов и статистику.";
 
 				var review = await analyst.GenerateMatchInsightAsync(lastPrompt, lang, ct);
 				string lastHeader = lang == "en" ? "🏁 **Latest Match:**" : "🏁 **Последний матч:**";
 				string aiReviewLabel = lang == "en" ? "🧠 **AI Review:**" : "🧠 **ИИ-разбор:**";
+				string statsSection = string.IsNullOrWhiteSpace(matchStats) ? "" : $"\n\n{matchStats}";
 
 				await bot.SendMessage(chatId,
-					$"{lastHeader}\n🏆 {lastMatch.Competition}\n⚽ **{lastMatch.HomeTeam} {lastMatch.HomeScore} : {lastMatch.AwayScore} {lastMatch.AwayTeam}**\n📅 {lastMatch.UtcDate:dd.MM.yyyy}\n\n{aiReviewLabel}\n{review}",
+					$"{lastHeader}\n🏆 {lastMatch.Competition}\n⚽ **{lastMatch.HomeTeam} {lastMatch.HomeScore} : {lastMatch.AwayScore} {lastMatch.AwayTeam}**\n📅 {lastMatch.UtcDate:dd.MM.yyyy}{statsSection}\n\n{aiReviewLabel}\n{review}",
 					parseMode: ParseMode.Markdown, cancellationToken: ct);
 				break;
 
@@ -197,11 +208,9 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 			default:
 				var recentForm = await MatchSyncWorker.GetLast5FormAsync(db, ct);
 				var currentTable = await api.GetPremierLeagueTableSummaryAsync(fullTable: true, lang, ct);
-
 				string qaPrompt = lang == "en"
-					? $"Newcastle United fan question: «{text}».\n\nCurrent Premier League Table:\n{currentTable}\n\nLast 5 matches: {recentForm}.\n\nAnswer accurately based on these stats."
-					: $"Вопрос болельщика Newcastle United: «{text}».\n\nАктуальная таблица АПЛ:\n{currentTable}\n\nПоследние 5 матчей клуба: {recentForm}.\n\nОтветь точно и по делу, опираясь на эти данные.";
-
+				? $"Newcastle United fan question: «{text}».\n\nCurrent Premier League Table:\n{currentTable}\n\nLast 5 matches: {recentForm}.\n\nAnswer accurately based on these stats."
+				: $"Вопрос болельщика Newcastle United: «{text}».\n\nАктуальная таблица АПЛ:\n{currentTable}\n\nПоследние 5 матчей клуба: {recentForm}.\n\nОтветь точно и по делу, опираясь на эти данные.";
 				var answer = await analyst.GenerateMatchInsightAsync(qaPrompt, lang, ct);
 				await bot.SendMessage(chatId, answer, cancellationToken: ct);
 				break;

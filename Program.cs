@@ -14,6 +14,9 @@ builder.Services.AddMemoryCache();
 builder.Services.AddHttpClient<FootballDataService>()
 	.AddStandardResilienceHandler();
 
+builder.Services.AddHttpClient<ApiFootballDetailsService>()
+	.AddStandardResilienceHandler();
+
 builder.Services.AddHttpClient<MatchAnalystService>()
 	.AddStandardResilienceHandler();
 
@@ -28,6 +31,10 @@ using (var scope = app.Services.CreateScope())
 {
 	var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 	await db.Database.EnsureCreatedAsync();
+
+	// Безопасно добавляем колонку LineupNotified в существующую таблицу Matches (PostgreSQL)
+	await db.Database.ExecuteSqlRawAsync(
+		"ALTER TABLE \"Matches\" ADD COLUMN IF NOT EXISTS \"LineupNotified\" boolean NOT NULL DEFAULT FALSE;");
 }
 
 if (app.Environment.IsDevelopment())

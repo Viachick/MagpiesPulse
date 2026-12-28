@@ -21,6 +21,7 @@ public class FootballMatch
 
 	// Флаги, чтобы фоновый воркер не присылал одно уведомление дважды
 	public bool PreMatchNotified { get; set; }
+	public bool LineupNotified { get; set; }
 	public bool PostMatchNotified { get; set; }
 }
 
