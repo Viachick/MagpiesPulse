@@ -118,7 +118,6 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 					break;
 				}
 
-				// Если до матча осталось меньше 75 минут, пробуем подтянуть официальные составы
 				string? lineups = nextMatch.UtcDate <= DateTime.UtcNow.AddMinutes(75)
 					? await detailsApi.GetStartingLineupsSummaryAsync(nextMatch.UtcDate, lang, ct)
 					: null;
@@ -132,10 +131,10 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 				var preview = await analyst.GenerateMatchInsightAsync(nextPrompt, lang, ct);
 				string nextHeader = lang == "en" ? "📅 **Next Match:**" : "📅 **Ближайший матч:**";
 				string aiPreviewLabel = lang == "en" ? "🧠 **AI Preview:**" : "🧠 **ИИ-превью:**";
-				string lineupBlock = string.IsNullOrWhiteSpace(lineups) ? "" : $"\n\n{lineups}";
+				string lineupBlock = string.IsNullOrWhiteSpace(lineups) ? "" : $"\n\n{EscapeMd(lineups)}";
 
 				await bot.SendMessage(chatId,
-					$"{nextHeader}\n🏆 {nextMatch.Competition}\n⚽ **{nextMatch.HomeTeam} — {nextMatch.AwayTeam}**\n🕒 {nextMatch.UtcDate:dd.MM.yyyy HH:mm} UTC{lineupBlock}\n\n{aiPreviewLabel}\n{preview}",
+					$"{nextHeader}\n🏆 {nextMatch.Competition}\n⚽ **{nextMatch.HomeTeam} — {nextMatch.AwayTeam}**\n🕒 {nextMatch.UtcDate:dd.MM.yyyy HH:mm} UTC{lineupBlock}\n\n{aiPreviewLabel}\n{EscapeMd(preview)}",
 					parseMode: ParseMode.Markdown, cancellationToken: ct);
 				break;
 
@@ -163,10 +162,10 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 				var review = await analyst.GenerateMatchInsightAsync(lastPrompt, lang, ct);
 				string lastHeader = lang == "en" ? "🏁 **Latest Match:**" : "🏁 **Последний матч:**";
 				string aiReviewLabel = lang == "en" ? "🧠 **AI Review:**" : "🧠 **ИИ-разбор:**";
-				string statsSection = string.IsNullOrWhiteSpace(matchStats) ? "" : $"\n\n{matchStats}";
+				string statsSection = string.IsNullOrWhiteSpace(matchStats) ? "" : $"\n\n{EscapeMd(matchStats)}";
 
 				await bot.SendMessage(chatId,
-					$"{lastHeader}\n🏆 {lastMatch.Competition}\n⚽ **{lastMatch.HomeTeam} {lastMatch.HomeScore} : {lastMatch.AwayScore} {lastMatch.AwayTeam}**\n📅 {lastMatch.UtcDate:dd.MM.yyyy}{statsSection}\n\n{aiReviewLabel}\n{review}",
+					$"{lastHeader}\n🏆 {lastMatch.Competition}\n⚽ **{lastMatch.HomeTeam} {lastMatch.HomeScore} : {lastMatch.AwayScore} {lastMatch.AwayTeam}**\n📅 {lastMatch.UtcDate:dd.MM.yyyy}{statsSection}\n\n{aiReviewLabel}\n{EscapeMd(review)}",
 					parseMode: ParseMode.Markdown, cancellationToken: ct);
 				break;
 
@@ -192,7 +191,7 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 				var recentSubs = await db.Subscribers
 					.OrderByDescending(s => s.Id)
 					.Take(5)
-					.Select(s => string.IsNullOrWhiteSpace(s.Username) ? $"ID:{s.ChatId}" : $"@{s.Username}")
+					.Select(s => string.IsNullOrWhiteSpace(s.Username) ? $"ID:{s.ChatId}" : $"@{EscapeMd(s.Username)}")
 					.ToListAsync(ct);
 
 				string recentList = recentSubs.Count > 0 ? string.Join(", ", recentSubs) : "пока нет";
@@ -205,6 +204,26 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 					parseMode: ParseMode.Markdown, cancellationToken: ct);
 				break;
 
+			case "/testlineup":
+				if (!long.TryParse(config["AdminChatId"], out var testAdminId) || chatId != testAdminId)
+				{
+					await bot.SendMessage(chatId, "⛔ Доступ запрещён.", cancellationToken: ct);
+					break;
+				}
+				var recentGame = await db.Matches
+				.Where(m => m.Status == "FINISHED")
+				.OrderByDescending(m => m.UtcDate)
+				.FirstOrDefaultAsync(ct);
+				if (recentGame is null)
+				{
+					await bot.SendMessage(chatId, "В базе нет завершённых матчей для теста.", cancellationToken: ct);
+					break;
+				}
+				var testLineups = await detailsApi.GetStartingLineupsSummaryAsync(recentGame.UtcDate, lang, ct);
+				await bot.SendMessage(chatId,
+				testLineups is not null ? EscapeMd(testLineups) : "⚠️ ESPN не вернул составы для этого матча.",
+				parseMode: ParseMode.Markdown, cancellationToken: ct);
+				break;
 			default:
 				var recentForm = await MatchSyncWorker.GetLast5FormAsync(db, ct);
 				var currentTable = await api.GetPremierLeagueTableSummaryAsync(fullTable: true, lang, ct);
@@ -215,5 +234,15 @@ public class TelegramBotWorker(IConfiguration config, IServiceScopeFactory scope
 				await bot.SendMessage(chatId, answer, cancellationToken: ct);
 				break;
 		}
+	}
+	private static string EscapeMd(string? text)
+	{
+		if (string.IsNullOrEmpty(text)) return string.Empty;
+		return text
+			.Replace('_', '-')
+			.Replace('*', ' ')
+			.Replace('`', '\'')
+			.Replace('[', '(')
+			.Replace(']', ')');
 	}
 }

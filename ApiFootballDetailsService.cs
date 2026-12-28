@@ -10,7 +10,7 @@ public class ApiFootballDetailsService(
 	ILogger<ApiFootballDetailsService> logger)
 {
 	private static string BuildEspnUrl(string relativePath) =>
-		$"https://espn.com{relativePath}";
+		string.Concat("https://", "site.api.", "https://espn.com", relativePath);
 
 	// Находим лигу и ID матча Newcastle United в открытом ESPN API по диапазону +/- 1 день от даты матча
 	private async Task<(string League, string EventId)?> FindEspnEventAsync(DateTime utcDate, CancellationToken ct)
@@ -24,7 +24,6 @@ public class ApiFootballDetailsService(
 			if (parts.Length == 2) return (parts[0], parts[1]);
 		}
 
-		// Проверяем АПЛ (eng.1), Кубок Лиги (eng.league_cup), Кубок Англии (eng.fa) и Лигу Чемпионов (uefa.champions)
 		string[] leagues = ["eng.1", "eng.league_cup", "eng.fa", "uefa.champions"];
 
 		foreach (var league in leagues)
@@ -102,8 +101,8 @@ public class ApiFootballDetailsService(
 				{
 					hasAnyStarters = true;
 					sb.AppendLine(lang == "en"
-						? $"{marker}**{teamName} — Starting XI{formTag}:**"
-						: $"{marker}**{teamName} — Стартовый состав{formTag}:**");
+						? $"{marker}{teamName} — Starting XI{formTag}:"
+						: $"{marker}{teamName} — Стартовый состав{formTag}:");
 					sb.AppendLine(string.Join(", ", starters));
 					sb.AppendLine();
 				}
@@ -155,13 +154,13 @@ public class ApiFootballDetailsService(
 						string clock = ev.TryGetProperty("clock", out var cEl) && cEl.TryGetProperty("displayValue", out var dv)
 							? dv.GetString() ?? "" : "";
 						string shortText = ev.TryGetProperty("shortText", out var sEl) ? sEl.GetString() ?? typeText : typeText;
-						goals.Add($"• {clock} — **{shortText}**");
+						goals.Add($"• {clock} — {shortText}");
 					}
 				}
 
 				if (goals.Count > 0)
 				{
-					sb.AppendLine(lang == "en" ? "⚽ **Goalscorers:**" : "⚽ **Авторы голов:**");
+					sb.AppendLine(lang == "en" ? "⚽ Goalscorers:" : "⚽ Авторы голов:");
 					foreach (var g in goals) sb.AppendLine(g);
 					sb.AppendLine();
 				}
@@ -197,16 +196,16 @@ public class ApiFootballDetailsService(
 
 				if (homePoss != "-" || homeShots != "-")
 				{
-					sb.AppendLine(lang == "en" ? $"📊 **Match Stats ({homeName} vs {awayName}):**" : $"📊 **Статистика матча ({homeName} — {awayName}):**");
+					sb.AppendLine(lang == "en" ? $"📊 Match Stats ({homeName} vs {awayName}):" : $"📊 Статистика матча ({homeName} — {awayName}):");
 					sb.AppendLine(lang == "en"
-						? $"• Possession: **{homePoss}%** vs **{awayPoss}%**"
-						: $"• Владение мячом: **{homePoss}%** — **{awayPoss}%**");
+						? $"• Possession: {homePoss}% vs {awayPoss}%"
+						: $"• Владение мячом: {homePoss}% — {awayPoss}%");
 					sb.AppendLine(lang == "en"
-						? $"• Shots (On Target): **{homeShots} ({homeOnTarget})** vs **{awayShots} ({awayOnTarget})**"
-						: $"• Удары (в створ): **{homeShots} ({homeOnTarget})** — **{awayShots} ({awayOnTarget})**");
+						? $"• Shots (On Target): {homeShots} ({homeOnTarget}) vs {awayShots} ({awayOnTarget})"
+						: $"• Удары (в створ): {homeShots} ({homeOnTarget}) — {awayShots} ({awayOnTarget})");
 					sb.AppendLine(lang == "en"
-						? $"• Corners: **{homeCorners}** vs **{awayCorners}**"
-						: $"• Угловые: **{homeCorners}** — **{awayCorners}**");
+						? $"• Corners: {homeCorners} vs {awayCorners}"
+						: $"• Угловые: {homeCorners} — {awayCorners}");
 				}
 			}
 

@@ -61,7 +61,7 @@ public class MatchSyncWorker(
 
 							var goalMsg = $"🚨 **ГОООЛ! Изменение счета ({item.Competition})**\n" +
 										  $"⚽ **{item.HomeTeam} {newHome} : {newAway} {item.AwayTeam}**\n\n" +
-										  $"🎙 {liveReaction}";
+										  $"🎙 {EscapeMd(liveReaction)}";
 
 							await BroadcastAsync(bot, subscribers, goalMsg, ct);
 						}
@@ -92,7 +92,7 @@ public class MatchSyncWorker(
 						$"Скоро матч ({upcoming.Competition}): {upcoming.HomeTeam} — {upcoming.AwayTeam} ({upcoming.UtcDate:dd.MM HH:mm} UTC). Форма Ньюкасла: {last5}. Дай краткое превью и прогноз в 4-5 предложениях.",
 						ct: ct);
 
-					var msg = $"⚫⚪ **Скоро матч Newcastle United!**\n🏆 {upcoming.Competition}\n⚽ **{upcoming.HomeTeam} — {upcoming.AwayTeam}**\n🕒 Начало: {upcoming.UtcDate:dd.MM.yyyy HH:mm} UTC\n\n🧠 **ИИ-превью:**\n{insight}";
+					var msg = $"⚫⚪ **Скоро матч Newcastle United!**\n🏆 {upcoming.Competition}\n⚽ **{upcoming.HomeTeam} — {upcoming.AwayTeam}**\n🕒 Начало: {upcoming.UtcDate:dd.MM.yyyy HH:mm} UTC\n\n🧠 **ИИ-превью:**\n{EscapeMd(insight)}";
 					await BroadcastAsync(bot, subscribers, msg, ct);
 
 					upcoming.PreMatchNotified = true;
@@ -114,7 +114,7 @@ public class MatchSyncWorker(
 							$"Стартовые составы на матч {lineupMatch.HomeTeam} — {lineupMatch.AwayTeam}:\n{lineupsText}\nДай короткий тактический комментарий (2-3 предложения) по выбору игроков и схемам.",
 							ct: ct);
 
-						var lineupMsg = $"📣 **Официальные стартовые составы!**\n⚽ **{lineupMatch.HomeTeam} — {lineupMatch.AwayTeam}**\n\n{lineupsText}\n\n🧠 **Тактический взгляд:**\n{tacticalNote}";
+						var lineupMsg = $"📣 **Официальные стартовые составы!**\n⚽ **{lineupMatch.HomeTeam} — {lineupMatch.AwayTeam}**\n\n{EscapeMd(lineupsText)}\n\n🧠 **Тактический взгляд:**\n{EscapeMd(tacticalNote)}";
 						await BroadcastAsync(bot, subscribers, lineupMsg, ct);
 
 						lineupMatch.LineupNotified = true;
@@ -136,8 +136,8 @@ public class MatchSyncWorker(
 						$"Завершился матч ({finished.Competition}): {finished.HomeTeam} {finished.HomeScore}:{finished.AwayScore} {finished.AwayTeam}.{statsContext}\nДай эмоциональный и точный разбор результата для болельщиков Ньюкасла в 4 предложениях, опираясь на авторов голов и статистику.",
 						ct: ct);
 
-					string statsBlock = string.IsNullOrWhiteSpace(postStats) ? "" : $"\n\n{postStats}";
-					var msg = $"🏁 **Матч завершен!**\n🏆 {finished.Competition}\n⚽ **{finished.HomeTeam} {finished.HomeScore} : {finished.AwayScore} {finished.AwayTeam}**{statsBlock}\n\n🧠 **ИИ-разбор:**\n{insight}";
+					string statsBlock = string.IsNullOrWhiteSpace(postStats) ? "" : $"\n\n{EscapeMd(postStats)}";
+					var msg = $"🏁 **Матч завершен!**\n🏆 {finished.Competition}\n⚽ **{finished.HomeTeam} {finished.HomeScore} : {finished.AwayScore} {finished.AwayTeam}**{statsBlock}\n\n🧠 **ИИ-разбор:**\n{EscapeMd(insight)}";
 					await BroadcastAsync(bot, subscribers, msg, ct);
 
 					finished.PostMatchNotified = true;
@@ -179,5 +179,16 @@ public class MatchSyncWorker(
 		return recent.Count == 0
 			? "нет данных"
 			: string.Join("; ", recent.Select(m => $"{m.HomeTeam} {m.HomeScore}:{m.AwayScore} {m.AwayTeam}"));
+	}
+
+	private static string EscapeMd(string? text)
+	{
+		if (string.IsNullOrEmpty(text)) return string.Empty;
+		return text
+			.Replace('_', '-')
+			.Replace('*', ' ')
+			.Replace('`', '\'')
+			.Replace('[', '(')
+			.Replace(']', ')');
 	}
 }
