@@ -9,6 +9,9 @@ public class ApiFootballDetailsService(
 	IMemoryCache cache,
 	ILogger<ApiFootballDetailsService> logger)
 {
+	private static string BuildEspnUrl(string relativePath) =>
+		$"https://espn.com{relativePath}";
+
 	// Находим лигу и ID матча Newcastle United в открытом ESPN API по диапазону +/- 1 день от даты матча
 	private async Task<(string League, string EventId)?> FindEspnEventAsync(DateTime utcDate, CancellationToken ct)
 	{
@@ -23,11 +26,10 @@ public class ApiFootballDetailsService(
 
 		// Проверяем АПЛ (eng.1), Кубок Лиги (eng.league_cup), Кубок Англии (eng.fa) и Лигу Чемпионов (uefa.champions)
 		string[] leagues = ["eng.1", "eng.league_cup", "eng.fa", "uefa.champions"];
-		var baseHost = string.Concat("https://", "site.api.", "https://espn.com");
 
 		foreach (var league in leagues)
 		{
-			var url = $"{baseHost}{league}/scoreboard?dates={dateRange}";
+			var url = BuildEspnUrl($"{league}/scoreboard?dates={dateRange}");
 			using var res = await httpClient.GetAsync(url, ct);
 			if (!res.IsSuccessStatusCode) continue;
 
@@ -64,8 +66,7 @@ public class ApiFootballDetailsService(
 			if (cache.TryGetValue(cacheKey, out string? cachedLineups))
 				return cachedLineups;
 
-			var baseHost = string.Concat("https://", "site.api.", "https://espn.com");
-			var url = $"{baseHost}{found.Value.League}/summary?event={found.Value.EventId}";
+			var url = BuildEspnUrl($"{found.Value.League}/summary?event={found.Value.EventId}");
 			using var res = await httpClient.GetAsync(url, ct);
 			if (!res.IsSuccessStatusCode) return null;
 
@@ -133,8 +134,7 @@ public class ApiFootballDetailsService(
 			if (cache.TryGetValue(cacheKey, out string? cachedStats))
 				return cachedStats;
 
-			var baseHost = string.Concat("https://", "site.api.", "https://espn.com");
-			var url = $"{baseHost}{found.Value.League}/summary?event={found.Value.EventId}";
+			var url = BuildEspnUrl($"{found.Value.League}/summary?event={found.Value.EventId}");
 			using var res = await httpClient.GetAsync(url, ct);
 			if (!res.IsSuccessStatusCode) return null;
 
