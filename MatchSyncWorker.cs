@@ -55,12 +55,25 @@ public class MatchSyncWorker(
 						if (bot is not null && subscribers.Count > 0)
 						{
 							string scorerTeam = newHome > oldHome ? item.HomeTeam : item.AwayTeam;
+
+							// Подтягиваем хронологию голов из ESPN / второго источника
+							var liveStats = await detailsApi.GetPostMatchStatsSummaryAsync(item.UtcDate, "ru", ct, bypassCache: true);
+							var goalsLine = ExtractGoalsLine(liveStats);
+							string scorerContext = !string.IsNullOrWhiteSpace(goalsLine)
+								? $"\nХронология голов: {goalsLine}"
+								: "";
+
 							var liveReaction = await analyst.GenerateMatchInsightAsync(
-								$"LIVE-событие в матче ({item.Competition}): {item.HomeTeam} {newHome}:{newAway} {item.AwayTeam}. Только что забила команда {scorerTeam}! Напиши эмоциональную live-реакцию для болельщиков Ньюкасла в 2 коротких предложениях.",
+								$"LIVE-событие в матче ({item.Competition}): {item.HomeTeam} {newHome}:{newAway} {item.AwayTeam}. Только что забила команда {scorerTeam}!{scorerContext}\n" +
+								$"Если в хронологии указан автор гола и минута — обязательно назови их. Никогда не упоминай фамилии главных тренеров и не выдумывай факты! Напиши эмоциональную live-реакцию для болельщиков Ньюкасла в 2 коротких предложениях.",
 								ct: ct);
 
+							string scorerDisplay = !string.IsNullOrWhiteSpace(goalsLine)
+								? $"\n🎯 {EscapeMd(goalsLine)}"
+								: "";
+
 							var goalMsg = $"🚨 **ГОООЛ! Изменение счета ({item.Competition})**\n" +
-										  $"⚽ **{item.HomeTeam} {newHome} : {newAway} {item.AwayTeam}**\n\n" +
+										  $"⚽ **{item.HomeTeam} {newHome} : {newAway} {item.AwayTeam}**{scorerDisplay}\n\n" +
 										  $"🎙 {EscapeMd(liveReaction)}";
 
 							await BroadcastAsync(bot, subscribers, goalMsg, ct);
@@ -89,7 +102,8 @@ public class MatchSyncWorker(
 				{
 					var last5 = await GetLast5FormAsync(db, ct);
 					var insight = await analyst.GenerateMatchInsightAsync(
-						$"Скоро матч ({upcoming.Competition}): {upcoming.HomeTeam} — {upcoming.AwayTeam} ({upcoming.UtcDate:dd.MM HH:mm} UTC). Форма Ньюкасла: {last5}. Дай краткое превью и прогноз в 4-5 предложениях.",
+						$"Скоро матч ({upcoming.Competition}): {upcoming.HomeTeam} — {upcoming.AwayTeam} ({upcoming.UtcDate:dd.MM HH:mm} UTC). Форма Ньюкасла: {last5}. " +
+						$"СТРОГОЕ ПРАВИЛО: никогда не упоминай фамилии главных тренеров команд. Дай краткое превью и прогноз в 4-5 предложениях.",
 						ct: ct);
 
 					var msg = $"⚫⚪ **Скоро матч Newcastle United!**\n🏆 {upcoming.Competition}\n⚽ **{upcoming.HomeTeam} — {upcoming.AwayTeam}**\n🕒 Начало: {upcoming.UtcDate:dd.MM.yyyy HH:mm} UTC\n\n🧠 **ИИ-превью:**\n{EscapeMd(insight)}";
@@ -111,7 +125,8 @@ public class MatchSyncWorker(
 					if (!string.IsNullOrWhiteSpace(lineupsText))
 					{
 						var tacticalNote = await analyst.GenerateMatchInsightAsync(
-							$"Стартовые составы на матч {lineupMatch.HomeTeam} — {lineupMatch.AwayTeam}:\n{lineupsText}\nДай короткий тактический комментарий (2-3 предложения) по выбору игроков и схемам.",
+							$"Стартовые составы на матч {lineupMatch.HomeTeam} — {lineupMatch.AwayTeam}:\n{lineupsText}\n" +
+							$"СТРОГОЕ ПРАВИЛО: никогда не называй фамилии главных тренеров (используй «тренерский штаб»), анализируй только игроков и схемы. Дай короткий тактический комментарий (2-3 предложения).",
 							ct: ct);
 
 						var lineupMsg = $"📣 **Официальные стартовые составы!**\n⚽ **{lineupMatch.HomeTeam} — {lineupMatch.AwayTeam}**\n\n{EscapeMd(lineupsText)}\n\n🧠 **Тактический взгляд:**\n{EscapeMd(tacticalNote)}";
@@ -130,24 +145,37 @@ public class MatchSyncWorker(
 				if (finished is not null)
 				{
 					var postStats = await detailsApi.GetPostMatchStatsSummaryAsync(finished.UtcDate, "ru", ct);
-					string statsContext = string.IsNullOrWhiteSpace(postStats) ? "" : $"\n\nДетальная статистика матча:\n{postStats}";
+					bool statsAreEmptyOrZero = string.IsNullOrWhiteSpace(postStats) || postStats.Contains("0% — 0%");
 
-					var insight = await analyst.GenerateMatchInsightAsync(
-						$"Завершился матч ({finished.Competition}): {finished.HomeTeam} {finished.HomeScore}:{finished.AwayScore} {finished.AwayTeam}.{statsContext}\nДай эмоциональный и точный разбор результата для болельщиков Ньюкасла в 4 предложениях, опираясь на авторов голов и статистику.",
-						ct: ct);
+					// Даем ESPN 3-5 минут после финального свистка (до 2ч 10м от начала игры), чтобы подгрузить реальные цифры вместо 0%
+					if (statsAreEmptyOrZero && finished.UtcDate >= now.AddMinutes(-130))
+					{
+						logger.LogInformation("Ожидаем обновления статистики ESPN для матча {Home} - {Away}...", finished.HomeTeam, finished.AwayTeam);
+					}
+					else
+					{
+						string cleanStats = statsAreEmptyOrZero ? "" : postStats!;
+						string statsContext = string.IsNullOrWhiteSpace(cleanStats) ? "" : $"\n\nДетальная статистика матча:\n{cleanStats}";
 
-					string statsBlock = string.IsNullOrWhiteSpace(postStats) ? "" : $"\n\n{EscapeMd(postStats)}";
-					var msg = $"🏁 **Матч завершен!**\n🏆 {finished.Competition}\n⚽ **{finished.HomeTeam} {finished.HomeScore} : {finished.AwayScore} {finished.AwayTeam}**{statsBlock}\n\n🧠 **ИИ-разбор:**\n{EscapeMd(insight)}";
-					await BroadcastAsync(bot, subscribers, msg, ct);
+						var insight = await analyst.GenerateMatchInsightAsync(
+							$"Завершился матч ({finished.Competition}): {finished.HomeTeam} {finished.HomeScore}:{finished.AwayScore} {finished.AwayTeam}.{statsContext}\n" +
+							$"СТРОГОЕ ПРАВИЛО: никогда не упоминай фамилии главных тренеров. Дай эмоциональный и точный разбор результата для болельщиков Ньюкасла в 4 предложениях, опираясь только на предоставленные данные.",
+							ct: ct);
 
-					finished.PostMatchNotified = true;
-					await db.SaveChangesAsync(ct);
+						string statsBlock = string.IsNullOrWhiteSpace(cleanStats) ? "" : $"\n\n{EscapeMd(cleanStats)}";
+						var msg = $"🏁 **Матч завершен!**\n🏆 {finished.Competition}\n⚽ **{finished.HomeTeam} {finished.HomeScore} : {finished.AwayScore} {finished.AwayTeam}**{statsBlock}\n\n🧠 **ИИ-разбор:**\n{EscapeMd(insight)}";
+						await BroadcastAsync(bot, subscribers, msg, ct);
+
+						finished.PostMatchNotified = true;
+						await db.SaveChangesAsync(ct);
+					}
 				}
 			}
 
 			bool hasActiveOrStartingMatch = await db.Matches.AnyAsync(
 				m => m.Status == "IN_PLAY" || m.Status == "PAUSED"
-					 || ((m.Status == "SCHEDULED" || m.Status == "TIMED") && m.UtcDate <= DateTime.UtcNow.AddMinutes(45) && m.UtcDate >= DateTime.UtcNow.AddHours(-3)),
+					 || ((m.Status == "SCHEDULED" || m.Status == "TIMED") && m.UtcDate <= DateTime.UtcNow.AddMinutes(45) && m.UtcDate >= DateTime.UtcNow.AddHours(-3))
+					 || (!m.PostMatchNotified && m.Status == "FINISHED" && m.UtcDate >= DateTime.UtcNow.AddMinutes(-135)),
 				ct);
 
 			return hasActiveOrStartingMatch ? TimeSpan.FromMinutes(1) : TimeSpan.FromMinutes(15);
@@ -157,6 +185,32 @@ public class MatchSyncWorker(
 			logger.LogError(ex, "Ошибка при синхронизации матчей Newcastle United.");
 			return TimeSpan.FromMinutes(5);
 		}
+	}
+
+	private static string ExtractGoalsLine(string? statsSummary)
+	{
+		if (string.IsNullOrWhiteSpace(statsSummary)) return string.Empty;
+
+		var lines = statsSummary.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+		var goals = new List<string>();
+		bool inGoalsBlock = false;
+
+		foreach (var rawLine in lines)
+		{
+			var line = rawLine.Trim();
+			if (line.StartsWith("⚽"))
+			{
+				inGoalsBlock = true;
+				continue;
+			}
+			if (inGoalsBlock)
+			{
+				if (line.StartsWith("📊")) break;
+				goals.Add(line.TrimStart('•', ' '));
+			}
+		}
+
+		return string.Join(", ", goals);
 	}
 
 	private static async Task BroadcastAsync(ITelegramBotClient bot, List<long> chatIds, string text, CancellationToken ct)

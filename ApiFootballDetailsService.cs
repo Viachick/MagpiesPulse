@@ -24,11 +24,14 @@ public class ApiFootballDetailsService(
 		return req;
 	}
 
-	// Находим JSON матча Newcastle United на конкретную дату (ESPN принимает только одиночную дату yyyyMMdd)
-	private async Task<(string League, string EventId, string EventJson)?> FindEspnEventAsync(DateTime utcDate, CancellationToken ct)
+	// Находим свежий JSON матча Newcastle United (кэшируем не более чем на 1 минуту, чтобы не затирать live-события!)
+	private async Task<(string League, string EventId, string EventJson)?> FindEspnEventAsync(
+		DateTime utcDate,
+		bool bypassCache,
+		CancellationToken ct)
 	{
 		string cacheKey = $"espn_ev_json_{utcDate:yyyyMMdd}";
-		if (cache.TryGetValue(cacheKey, out (string League, string EventId, string EventJson) cached))
+		if (!bypassCache && cache.TryGetValue(cacheKey, out (string League, string EventId, string EventJson) cached))
 			return cached;
 
 		string[] leagues = ["eng.1", "eng.league_cup", "eng.fa", "uefa.champions"];
@@ -53,7 +56,7 @@ public class ApiFootballDetailsService(
 						string eventId = ev.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
 						string rawJson = ev.GetRawText();
 						var result = (league, eventId, rawJson);
-						cache.Set(cacheKey, result, TimeSpan.FromHours(4));
+						cache.Set(cacheKey, result, TimeSpan.FromMinutes(1));
 						return result;
 					}
 				}
@@ -68,10 +71,10 @@ public class ApiFootballDetailsService(
 	{
 		try
 		{
-			var found = await FindEspnEventAsync(matchUtcDate, ct);
+			var found = await FindEspnEventAsync(matchUtcDate, bypassCache: false, ct);
 			if (found is null) return null;
 
-			string cacheKey = $"espn_lineups_v4_{found.Value.EventId}_{lang}";
+			string cacheKey = $"espn_lineups_v5_{found.Value.EventId}_{lang}";
 			if (cache.TryGetValue(cacheKey, out string? cachedLineups))
 				return cachedLineups;
 
@@ -131,16 +134,20 @@ public class ApiFootballDetailsService(
 		}
 	}
 
-	// 2. Получаем реальных авторов голов и статистику прямо из JSON ответа scoreboard!
-	public async Task<string?> GetPostMatchStatsSummaryAsync(DateTime matchUtcDate, string lang = "ru", CancellationToken ct = default)
+	// 2. Получаем реальных авторов голов и статистику (без кэширования пустых нулей!)
+	public async Task<string?> GetPostMatchStatsSummaryAsync(
+		DateTime matchUtcDate,
+		string lang = "ru",
+		CancellationToken ct = default,
+		bool bypassCache = false)
 	{
 		try
 		{
-			var found = await FindEspnEventAsync(matchUtcDate, ct);
+			var found = await FindEspnEventAsync(matchUtcDate, bypassCache, ct);
 			if (found is null) return null;
 
-			string cacheKey = $"espn_stats_v4_{found.Value.EventId}_{lang}";
-			if (cache.TryGetValue(cacheKey, out string? cachedStats))
+			string cacheKey = $"espn_stats_v5_{found.Value.EventId}_{lang}";
+			if (!bypassCache && cache.TryGetValue(cacheKey, out string? cachedStats))
 				return cachedStats;
 
 			using var doc = JsonDocument.Parse(found.Value.EventJson);
@@ -149,6 +156,7 @@ public class ApiFootballDetailsService(
 
 			var comp = comps[0];
 			var sb = new StringBuilder();
+			bool hasRealStats = false;
 
 			// 1. Авторы голов из competitions[0].details (где scoringPlay == true)
 			if (comp.TryGetProperty("details", out var details))
@@ -208,7 +216,9 @@ public class ApiFootballDetailsService(
 				string homeCorners = GetStat(competitors[0], "wonCorners");
 				string awayCorners = GetStat(competitors[1], "wonCorners");
 
-				if (homePoss != "-" || homeShots != "-")
+				hasRealStats = (homePoss != "-" && homePoss != "0") || (homeShots != "-" && homeShots != "0");
+
+				if (hasRealStats)
 				{
 					sb.AppendLine(lang == "en" ? $"📊 Match Stats ({homeName} vs {awayName}):" : $"📊 Статистика матча ({homeName} — {awayName}):");
 					sb.AppendLine(lang == "en"
@@ -224,7 +234,9 @@ public class ApiFootballDetailsService(
 			}
 
 			var result = sb.ToString().TrimEnd();
-			if (!string.IsNullOrWhiteSpace(result))
+
+			// Кэшируем на 6 часов ТОЛЬКО если реальная статистика уже заполнена (не 0% — 0%)
+			if (!string.IsNullOrWhiteSpace(result) && hasRealStats)
 				cache.Set(cacheKey, result, TimeSpan.FromHours(6));
 
 			return string.IsNullOrWhiteSpace(result) ? null : result;
